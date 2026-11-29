@@ -354,8 +354,11 @@ async function exportDialog(inst, format) {
 // ----- blocked downloads
 function blockedDialog(session, instId) {
   let status = session.status;
-  const listBox = h('div', { class: 'list' });
+  const listBox = h('div', { class: 'list blocked-list' });
+  const summary = h('div', { class: 'blocked-sum', 'aria-live': 'polite' });
   const render = () => {
+    const added = status.filter((s) => s.done).length;
+    summary.textContent = `${added} of ${status.length} added${added < status.length ? ` · ${status.length - added} left` : ''}`;
     listBox.replaceChildren(...status.map((s) => h('div', { class: 'item', style: { gridTemplateColumns: '22px 1fr auto' } },
       s.done ? h('span', { style: { color: 'var(--good)' } }, icon('check')) : h('div', { class: 'spinner', style: { width: '14px', height: '14px' } }),
       h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis' }, s.title), h('div', { class: 'i-file ellipsis' }, s.error ? `⚠ ${s.error}` : s.fileName)),
@@ -374,6 +377,7 @@ function blockedDialog(session, instId) {
     body: [
       h('p', { style: { margin: 0, lineHeight: 1.5 } }, 'The authors of these files only allow downloads from the CurseForge website. Click each “Download page” and download it in your browser — Junction watches your Downloads folder and moves each file into place automatically.'),
       h('div', { class: 'hint' }, `Watching: ${session.downloadsDir}`),
+      summary,
       listBox,
     ],
     actions: [

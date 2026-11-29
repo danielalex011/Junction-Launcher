@@ -419,6 +419,12 @@ details.adv > summary:hover { color: var(--text); }
 .modal .m-foot { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 14px 18px; border-top: 1px solid var(--border); }
 .modal .m-foot .btn { max-width: 100%; white-space: normal; text-align: center; }
 .modal .m-body p { overflow-wrap: anywhere; }
+/* A .list is overflow: hidden, so as a flex item it would shrink to fit and cut off its rows with no scrollbar.
+   Keep lists at their full height (the dialog body scrolls instead); lists that should scroll on their own opt in below. */
+.modal .m-body > .list { flex-shrink: 0; }
+/* Manual downloads: the file list scrolls inside the dialog; the text above and the buttons below stay put. */
+.modal .m-body > .list.blocked-list { flex: 1 1 auto; min-height: 96px; overflow-y: auto; }
+.blocked-sum { font-weight: 600; font-size: 13px; }
 .code-box { font-family: ui-monospace, Consolas, monospace; font-size: 32px; letter-spacing: 6px; font-weight: 700; text-align: center; padding: 18px; background: var(--bg); border: 1px dashed var(--border); border-radius: var(--radius); user-select: all; }
 .desc-frame { width: 100%; flex: 1; min-height: 300px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
 .vlist .item { grid-template-columns: minmax(0, 1fr) 160px 90px auto; }
