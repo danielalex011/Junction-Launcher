@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+const { pathToFileURL, fileURLToPath } = require('url');
 const AdmZip = require('adm-zip');
 
 const util = require('../src/core/util');
@@ -114,7 +115,7 @@ test('launch arguments are complete (modern + legacy formats)', async () => {
   assert.ok(!args.includes('--demo'));
   assert.ok(joined.includes('--width 1920 --height 1080'));
   assert.ok(joined.includes('--quickPlayMultiplayer mc.example.net:25570'));
-  assert.ok(args.includes('-Dlog4j.configurationFile=/log.xml'));
+  assert.ok(args.includes(`-Dlog4j.configurationFile=${pathToFileURL('/log.xml').href}`));
   const cpIdx = args.indexOf('-cp');
   assert.ok(args[cpIdx + 1].endsWith('c.jar'));
   assert.ok(args.indexOf('Knot') > cpIdx && args.indexOf('Knot') < args.indexOf('--username'));
@@ -126,6 +127,17 @@ test('launch arguments are complete (modern + legacy formats)', async () => {
   assert.ok(a2.includes('-Djava.library.path=/n'));
   assert.equal(a2[a2.indexOf('--assetsDir') + 1], '/virtual');
   assert.ok(a2.join(' ').includes('--server old.example.net --port 25565'));
+});
+
+test('the log4j config is passed as a file URI, so paths with a drive letter or spaces work', async () => {
+  const ctx = await makeCtx();
+  const loggingFile = path.resolve('some folder #1', 'log_configs', 'client-1.12.xml');
+  const version = { id: '1.21.1', mainClass: 'Main', arguments: { jvm: [], game: [] }, logging: { client: { argument: '-Dlog4j.configurationFile=${path}' } } };
+  const args = buildLaunchArgs(ctx, {}, { version, files: { libraries: [], clientJar: '/c.jar', nativesDir: '/n', loggingFile } }, { name: 'a', uuid: 'b', accessToken: 'c', userType: 'legacy' }, '/game', '/assets');
+  const value = args.find((a) => a.startsWith('-Dlog4j.configurationFile=')).split('=')[1];
+  assert.ok(value.startsWith('file:///'), value);
+  assert.ok(value.includes('some%20folder%20%231'), value);
+  assert.equal(fileURLToPath(value), loggingFile);
 });
 
 test('NeoForge version -> Minecraft version (old and 2026 schemes)', () => {

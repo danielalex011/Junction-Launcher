@@ -4,6 +4,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const { spawn } = require('child_process');
+const { pathToFileURL } = require('url');
 const { resolveVersion } = require('./versions');
 const { installVersion, clientJarPath, prepareLegacyAssets } = require('./install');
 const { javaFor } = require('./java');
@@ -112,8 +113,9 @@ function buildLaunchArgs(ctx, inst, prepared, creds, gameDir, assetsDir) {
     ...splitArgs(ctx.settings.get('jvmArgs')),
     ...splitArgs(inst.jvmArgs),
   ];
+  // log4j expects a URI here. A plain Windows path only loads through its fallback, and NeoForge logs "Error parsing URI" first.
   const logging = version.logging?.client?.argument && files.loggingFile
-    ? [substitute(version.logging.client.argument, { path: files.loggingFile })]
+    ? [substitute(version.logging.client.argument, { path: pathToFileURL(files.loggingFile).href })]
     : [];
 
   let game;
