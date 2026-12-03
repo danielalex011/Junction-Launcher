@@ -425,6 +425,12 @@ details.adv > summary:hover { color: var(--text); }
 /* Manual downloads: the file list scrolls inside the dialog; the text above and the buttons below stay put. */
 .modal .m-body > .list.blocked-list { flex: 1 1 auto; min-height: 96px; overflow-y: auto; }
 .blocked-sum { font-weight: 600; font-size: 13px; }
+.blocked-pack { display: flex; flex-direction: column; gap: 12px; }
+.blocked-pack p { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
+.blocked-watch { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.notice.blocked-msg { margin: 0; flex-shrink: 0; overflow-wrap: anywhere; }
+.notice.blocked-msg[hidden] { display: none; }
+.blocked-err { white-space: normal; color: var(--warn); }
 .code-box { font-family: ui-monospace, Consolas, monospace; font-size: 32px; letter-spacing: 6px; font-weight: 700; text-align: center; padding: 18px; background: var(--bg); border: 1px dashed var(--border); border-radius: var(--radius); user-select: all; }
 .desc-frame { width: 100%; flex: 1; min-height: 300px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
 .vlist .item { grid-template-columns: minmax(0, 1fr) 160px 90px auto; }
@@ -560,6 +566,9 @@ kbd { background: var(--panel-3); border-radius: 4px; padding: 1px 6px; font-siz
 .rv-group { border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-2); }
 .rv-group > summary { display: flex; align-items: center; gap: 8px; padding: 9px 12px; cursor: pointer; font-weight: 700; list-style: none; }
 .rv-group > summary::-webkit-details-marker { display: none; }
+.rv-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius); }
+.modal:focus { outline: none; }
+.rv-mine, .rv-using { flex-shrink: 0; }
 .rv-group[open] > summary { border-bottom: 1px solid var(--border); }
 .rv-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .rv-dot.upd { background: var(--accent); } .rv-dot.add { background: var(--good); } .rv-dot.del { background: var(--bad); } .rv-dot.cfg { background: var(--warn); }

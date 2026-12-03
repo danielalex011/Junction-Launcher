@@ -79,7 +79,8 @@ function failedNotice(inst, list, onChanged) {
 
 async function repairFlow(inst) {
   try {
-    const r = await call('pack:repair', inst.id);
+    const r = await callPack('pack:repair', inst.id);
+    if (r.cancelled) return;
     const fixed = r.repaired.length + r.restored.length;
     if (fixed) toast(`Repaired ${fixed} file${fixed === 1 ? '' : 's'} of ${inst.pack.name}`, r.failed.length ? 'warn' : 'good');
     else if (!r.failed.length && !r.blocked.length) toast(`Nothing to repair: all ${r.checked} pack files are in place.`, 'good');

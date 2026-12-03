@@ -18,7 +18,7 @@ function cleanCfVersion(displayName, mcVersions = []) {
   const base = String(displayName || '').replace(/\.(jar|zip)$/i, '').replace(/\[.*?\]|\(.*?\)/g, ' ').trim();
   const tokens = base.split(/[\s_-]+/).filter(Boolean);
   for (let i = tokens.length - 1; i >= 0; i--) {
-    const t = tokens[i].replace(/^v(?=\d)/i, '');
+    const t = tokens[i].replace(/^v(?=\d)/i, '').replace(/[:;,.|-]+$/, ''); // "v1.3.0: Subtitle"
     if (/^\d+(\.\d+)+/.test(t) && !mcVersions.includes(t)) return t;
   }
   return base || String(displayName || '');
@@ -188,9 +188,10 @@ class CurseForge {
     return out;
   }
 
-  static manualDownloadUrl(project, fileId) {
+  /** The web page of one file on curseforge.com, for files whose author blocks third-party downloads. A page for people, never a download link. */
+  static filePageUrl(project, fileId) {
     const base = project?.url && project.url.includes('curseforge.com') ? project.url.replace(/\/$/, '') : null;
-    return base ? `${base}/download/${fileId}` : `https://www.curseforge.com/api/v1/mods/${project?.id}/files/${fileId}/download`;
+    return base ? `${base}/files/${fileId}` : `https://www.curseforge.com/projects/${project?.id}`;
   }
 }
 

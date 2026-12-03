@@ -34,6 +34,13 @@ function sideOf(entry) {
   return null;
 }
 
+/** "1.3.0:" -> "1.3.0": versions read from a CurseForge file name could keep the punctuation before a subtitle. */
+const tidyVersion = (v) => (typeof v === 'string' ? v.replace(/[\s:;,|-]+$/, '') : v);
+function tidyInstance(j) {
+  if (j?.pack?.versionName) j.pack.versionName = tidyVersion(j.pack.versionName);
+  return j;
+}
+
 class Instances {
   constructor(ctx) {
     this.ctx = ctx;
@@ -49,7 +56,7 @@ class Instances {
     for (const e of await fsp.readdir(this.dir, { withFileTypes: true }).catch(() => [])) {
       if (!e.isDirectory()) continue;
       const j = await readJson(path.join(this.dir, e.name, 'instance.json'), null);
-      if (j) out.push(j);
+      if (j) out.push(tidyInstance(j));
     }
     return out.sort((a, b) => (b.lastPlayed || b.created || 0) - (a.lastPlayed || a.created || 0));
   }
@@ -57,7 +64,7 @@ class Instances {
   async get(id) {
     const j = await readJson(path.join(this.instDir(id), 'instance.json'), null);
     if (!j) throw new Error(`Instance not found: ${id}`);
-    return j;
+    return tidyInstance(j);
   }
 
   /** `name`, or `name (2)`, `name (3)`... when an instance with that name exists (ignoring case). Existing instances are never renamed. */
@@ -177,9 +184,11 @@ class Instances {
   async listContent(id, type) {
     const sub = TYPE_DIR[type];
     const dir = path.join(this.gameDir(id), sub);
-    const idx = await this.readIndex(id);
-    let changed = false;
-    const out = [];
+    // Hashing a big mods folder takes a while, and files are added meanwhile (installs, manual downloads). So the scan works from a
+    // snapshot and only what it computed is merged into the index under the lock: writing the snapshot back would undo those adds.
+    let idx = await this.readIndex(id);
+    const patches = new Map();
+    const found = [];
     const names = await fsp.readdir(dir).catch(() => []);
     for (const name of names) {
       const enabled = !name.endsWith('.disabled');
@@ -189,24 +198,39 @@ class Instances {
       const full = path.join(dir, name);
       const st = await fsp.stat(full).catch(() => null);
       if (!st || !st.isFile()) continue;
-      let entry = idx.files[rel];
-      if (!entry) { entry = {}; idx.files[rel] = entry; changed = true; }
-      if (type === 'mod' && (entry.metaSize !== st.size || entry.metaMtime !== st.mtimeMs)) {
+      const entry = idx.files[rel];
+      if (type === 'mod' && (entry?.metaSize !== st.size || entry?.metaMtime !== st.mtimeMs)) {
         const meta = readModMetadata(full);
-        entry.meta = meta || null;
-        entry.metaSize = st.size;
-        entry.metaMtime = st.mtimeMs;
-        entry.sha1 = await hashFile(full, 'sha1');
-        changed = true;
-      } else if (!entry.sha1) {
-        entry.sha1 = await hashFile(full, 'sha1');
-        changed = true;
+        patches.set(rel, { meta: meta || null, metaSize: st.size, metaMtime: st.mtimeMs, sha1: await hashFile(full, 'sha1') });
+      } else if (!entry?.sha1) {
+        patches.set(rel, { sha1: await hashFile(full, 'sha1') });
       }
+      found.push({ rel, base, enabled, size: st.size });
+    }
+    // Index entries whose files were deleted outside the launcher.
+    const present = new Set(found.map((f) => f.rel));
+    const gone = Object.keys(idx.files).filter((rel) => rel.startsWith(`${sub}/`) && !present.has(rel));
+    if (patches.size || gone.length) {
+      await this.withIndex(id, async (fresh) => {
+        const there = async (rel) => { const p = path.join(this.gameDir(id), rel); return (await exists(p)) || exists(`${p}.disabled`); };
+        for (const [rel, patch] of patches) {
+          const cur = fresh.files[rel];
+          if (!cur && !(await there(rel))) continue;
+          if (cur?.sha1 && !patch.metaSize) continue;
+          fresh.files[rel] = { ...(cur || {}), ...patch };
+        }
+        for (const rel of gone) if (!(await there(rel))) delete fresh.files[rel];
+        idx = fresh;
+      });
+    }
+    const out = [];
+    for (const { rel, base, enabled, size } of found) {
+      const entry = idx.files[rel] || {};
       out.push({
         file: rel,
         fileName: base,
         enabled,
-        size: st.size,
+        size,
         source: entry.source || 'local',
         projectId: entry.projectId || null,
         versionId: entry.versionId || null,
@@ -225,12 +249,6 @@ class Instances {
         clientOnly: type === 'mod' && isClientOnly({ environment: entry.meta?.environment, sides: entry.sides }),
       });
     }
-    // Drop index entries whose files were deleted outside the launcher.
-    const present = new Set(out.map((o) => o.file));
-    for (const rel of Object.keys(idx.files)) {
-      if (rel.startsWith(`${sub}/`) && !present.has(rel)) { delete idx.files[rel]; changed = true; }
-    }
-    if (changed) await this.writeIndex(id, idx);
     // Flag duplicate mod ids (e.g. the same mod from both Modrinth and CurseForge).
     if (type === 'mod') {
       const seen = new Map();
@@ -291,4 +309,4 @@ class Instances {
   }
 }
 
-module.exports = { Instances, isLinkedPack, sideOf, TYPE_DIR, DIR_TYPE, CONTENT_EXT, ICON_EXT };
+module.exports = { Instances, tidyVersion, isLinkedPack, sideOf, TYPE_DIR, DIR_TYPE, CONTENT_EXT, ICON_EXT };

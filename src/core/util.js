@@ -26,11 +26,18 @@ async function readJson(p, fallback = undefined) {
 }
 
 // Atomic write: write a temp file next to the target, then rename over it.
+let tmpCount = 0;
 async function writeJson(p, data) {
   await ensureDir(path.dirname(p));
-  const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${p}.${process.pid}.${Date.now()}.${++tmpCount}.tmp`;
   await fsp.writeFile(tmp, JSON.stringify(data, null, 2));
-  await fsp.rename(tmp, p);
+  // Windows refuses the rename for a moment while something (a reader, a virus scanner) has the file open.
+  for (let tries = 0; ; tries++) {
+    try { await fsp.rename(tmp, p); return; } catch (e) {
+      if (tries >= 8 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) { await fsp.rm(tmp, { force: true }).catch(() => {}); throw e; }
+      await new Promise((r) => setTimeout(r, 25 * (tries + 1)));
+    }
+  }
 }
 
 function hashBuffer(buf, algo = 'sha1') {

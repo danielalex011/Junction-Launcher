@@ -42,7 +42,7 @@ Results from both sites appear together. A project published on both shows up on
 
 ### Modpacks that stay yours
 
-A modpack stays linked to its source. Junction knows which files belong to the pack (locked, so they change only with pack updates) and which you added yourself, and shows what you changed. Update the pack, switch to another version or reinstall it, and your additions stay. A backup is made first, so any pack change can be undone.
+A modpack stays linked to its source. Junction knows which files belong to the pack (locked, so they change only with pack updates) and which you added yourself, and shows what you changed. Update the pack, switch to another version or reinstall it, and your additions stay. Updating keeps your edits to config files the pack didn't change; where it did change them, the review lists the ones being replaced. A backup is made first, so any pack change can be undone.
 
 <img src="docs/screenshots/modpack-content.png" alt="A linked modpack's content list: files from the pack, files added by the player, a changed file">
 
@@ -87,7 +87,7 @@ Memory and Java per instance (with Generational ZGC and tuned G1 presets), downl
 - **Every major loader:** Vanilla, Fabric, Quilt, Forge and NeoForge, including the new 26.x Minecraft versions.
 - **Java included:** the right Java for each Minecraft version is downloaded automatically.
 - **No duplicate mods:** Junction reads the mod ID inside each jar, so the same mod from both sites is caught instead of crashing the game.
-- **Respects mod authors:** when a CurseForge author only allows downloads from their website, Junction opens the page, watches your Downloads folder and moves the file into place.
+- **Respects mod authors:** when a CurseForge author only allows downloads from their website, Junction takes you to the file's page, watches your Downloads folder and puts your download into place. That goes for single mods and whole modpack zips.
 - **No lock-in:** your instances are plain Minecraft folders in your data folder, and every instance exports to the open `.mrpack` or CurseForge `.zip` formats.
 
 ## Privacy and security

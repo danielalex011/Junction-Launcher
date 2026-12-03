@@ -179,7 +179,7 @@ test('pack update review: mods updated / added / removed, config files, addition
   assert.deepEqual(p.updated.filter((r) => r.type === 'mod').map((r) => [r.title, r.fromVersionName, r.toVersionName]), [['Sodium', '0.6.0', '0.6.1']]);
   assert.deepEqual(p.added.map((r) => r.title).sort(), ['Better Caves', 'Distant Horizons']);
   assert.deepEqual(p.removed.map((r) => r.title), ['Old Tweaks']);
-  assert.deepEqual(p.config, { added: ['config/bettercaves.toml'], removed: ['config/oldtweaks.json'], changed: ['config/lantern.toml'] });
+  assert.deepEqual(p.config, { added: ['config/bettercaves.toml'], restored: [], kept: [], changed: ['config/lantern.toml'], replaced: [], removed: ['config/oldtweaks.json'], same: p.config.same });
   assert.deepEqual(p.covered.map((c) => c.rel), ['mods/distanthorizons-2.2.1.jar']);
   assert.equal(p.keptAdditions, 1);
   assert.deepEqual(p.keptDisabled, ['Zoomify']);

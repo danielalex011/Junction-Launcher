@@ -291,7 +291,7 @@ test('blocked CurseForge files are reported, then picked up from the Downloads f
   const r = await content.installProject(inst.id, { source: 'curseforge', id: 777 }, 'mod');
   assert.equal(r.installed.length, 0);
   assert.equal(r.blocked.length, 1);
-  assert.equal(r.blocked[0].pageUrl, 'https://www.curseforge.com/minecraft/mc-mods/blocked-mod/download/7001');
+  assert.equal(r.blocked[0].pageUrl, 'https://www.curseforge.com/minecraft/mc-mods/blocked-mod/files/7001');
 
   const downloads = tmpDir();
   const w = new BlockedWatcher(content, inst.id, r.blocked, downloads);

@@ -9,10 +9,10 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const AdmZip = require('adm-zip');
-const { TYPE_DIR, isLinkedPack } = require('../instances');
+const { TYPE_DIR, isLinkedPack, tidyVersion } = require('../instances');
 const { detectPackFormat, contentType, normRel } = require('./modpacks');
-const { safeJoin, ensureDir, exists, hashBuffer, readJson, writeJson, matchKey } = require('../util');
-const { describeError } = require('../http');
+const { safeJoin, ensureDir, exists, hashBuffer, hashFile, readJson, writeJson, matchKey } = require('../util');
+const { describeError, isRetryable } = require('../http');
 
 const MR_CDN = /^https:\/\/cdn\.modrinth\.com\/data\/([^/]+)\/versions\/([^/]+)\//;
 const PACK_BACKUPS_KEPT = 3;
@@ -105,6 +105,22 @@ async function readPackArchive(zipPath, { resolveCurseForge } = {}) {
       out.files = out.files.filter((f) => f.rel !== o.rel);
       out.files.push({ rel: o.rel, type, sha1: o.sha1, size: o.size, urls: [], source: null, projectId: null, versionId: null, title: null, override: true, entry: o.entry });
     } else out.config.push({ rel: o.rel, sha1: o.sha1, entry: o.entry });
+  }
+  return out;
+}
+
+/** The files a pack archive writes straight into the game folder: relative path -> SHA-1. */
+function overrideHashes(zipPath) {
+  const zip = new AdmZip(zipPath);
+  const prefixes = detectPackFormat(zip) === 'mrpack' ? ['overrides', 'client-overrides'] : [JSON.parse(zip.readAsText('manifest.json')).overrides || 'overrides'];
+  const out = new Map();
+  for (const prefix of prefixes) {
+    const p = prefix.endsWith('/') ? prefix : `${prefix}/`;
+    for (const e of zip.getEntries()) {
+      if (e.isDirectory || !e.entryName.startsWith(p)) continue;
+      const rel = normRel(e.entryName.slice(p.length));
+      try { if (rel) { safeJoin('/x', rel); out.set(rel, hashBuffer(e.getData(), 'sha1')); } } catch { /* the install refuses it too */ }
+    }
   }
   return out;
 }
@@ -280,6 +296,12 @@ class PackLink {
     return idx.packLabels?.versionId !== String(inst.pack.versionId);
   }
 
+  /** Labels the pack's files when needed. A zip only the user can download isn't an error here: the install's own labels stay. */
+  async labelIfPossible(instId) {
+    if (!(await this.needsLabels(instId))) return;
+    try { await this.label(instId); } catch (e) { if (e.code !== 'PACK_BLOCKED') throw e; }
+  }
+
   // ---- what the pack page shows -------------------------------------------------------------
 
   /** Newest version of the linked pack, if it is newer than the installed one (by date; a beta you picked is not "behind"). */
@@ -415,12 +437,15 @@ class PackLink {
   async preview(instId, versionId) {
     const inst = await this.instances.get(instId);
     if (!isLinkedPack(inst)) throw new Error('This instance is not linked to a modpack.');
-    if (await this.needsLabels(instId)) await this.label(instId);
+    let missing = null; // why the installed version's file list can't be read
     const [cur, next] = await Promise.all([
-      this.manifestFor(inst.pack).catch(() => null),
+      this.manifestFor(inst.pack).catch((e) => { missing = { noFile: e.code === 'PACK_BLOCKED', fileName: e.blockedPack?.fileName || null, pageUrl: e.blockedPack?.pageUrl || null, why: describeError(e) }; return null; }),
       this.manifestFor(inst.pack, versionId),
     ]);
+    // With the installed version's list at hand the labels are brought up to date: "yours" and "the pack's" must be right here.
+    if (cur) await this.label(instId, { manifest: cur });
     const entries = await this.freshEntries(instId);
+    const switching = String(versionId) !== String(inst.pack.versionId);
     const from = cur || { files: Object.entries(entries).filter(([, e]) => e.fromPack).map(([rel, e]) => ({ rel, type: contentType(rel), sha1: e.sha1, source: e.source, projectId: e.projectId, versionId: e.versionId, title: e.title })), config: [] };
     const diff = comparePacks(from, next);
     await this.fillTitles([...diff.added, ...diff.removed, ...diff.updated], entries);
@@ -448,12 +473,42 @@ class PackLink {
       from: { versionId: inst.pack.versionId, versionName: inst.pack.versionName, mcVersion: inst.mcVersion, loader: inst.loader },
       to: { versionId: next.version.id, versionName: next.version.versionNumber, date: next.version.date, mcVersion: next.mcVersion, loader: next.loader, releaseType: next.version.releaseType },
       ...diff,
+      config: await this.compareConfig(instId, cur, next, { keepUnchanged: switching }),
       exact: Boolean(cur),
+      missing,
       keptAdditions: additions.filter(([rel]) => !covered.includes(rel)).length,
       covered: covered.map((rel) => ({ rel, title: entries[rel]?.title || entries[rel]?.meta?.name || prettyName(rel), fromTemplate: entries[rel]?.fromTemplate?.name || null })),
       keptDisabled: disabledPack,
       replacedChanged,
     };
+  }
+
+  /**
+   * What an update does to the files the new version ships outside the content folders (configs, options, scripts):
+   *   added     not here yet                       restored  the pack had it before, it is missing here
+   *   kept      the pack didn't change it between the two versions and yours differs: yours stays
+   *   changed   the pack changed it, yours was untouched
+   *   replaced  the pack changed (or newly ships) it and yours differs too: yours is overwritten (it is in the backup)
+   *   removed   no longer shipped (the file stays)  same      already identical
+   * Without the installed version's file list (`cur` null) nothing can be known to be unchanged: every file that differs
+   * is replaced. `keepUnchanged` false (a reinstall) resets those too.
+   */
+  async compareConfig(instId, cur, next, { keepUnchanged = true } = {}) {
+    const gameDir = this.instances.gameDir(instId);
+    const old = cur ? new Map(cur.config.map((c) => [c.rel, c.sha1])) : null;
+    const onDisk = async (rel) => { const p = safeJoin(gameDir, rel); return (await exists(p)) ? hashFile(p, 'sha1') : null; };
+    const out = { added: [], restored: [], kept: [], changed: [], replaced: [], removed: [], same: 0 };
+    for (const c of next.config) {
+      const have = await onDisk(c.rel);
+      if (!have) out[old?.has(c.rel) ? 'restored' : 'added'].push(c.rel);
+      else if (have === c.sha1) out.same++;
+      else if (keepUnchanged && old?.get(c.rel) === c.sha1) out.kept.push(c.rel);
+      else out[old && old.get(c.rel) === have ? 'changed' : 'replaced'].push(c.rel);
+    }
+    const shipped = new Set(next.config.map((c) => c.rel));
+    for (const rel of old ? old.keys() : []) if (!shipped.has(rel) && (await onDisk(rel))) out.removed.push(rel);
+    for (const k of ['added', 'restored', 'kept', 'changed', 'replaced', 'removed']) out[k].sort();
+    return out;
   }
 
   /** Project names (and version numbers) for diff rows, in bulk: one request per site. */
@@ -486,7 +541,7 @@ class PackLink {
    * Copies the content folders, config, content.json and instance.json aside. Content files are hard-linked
    * where the disk allows it (pack updates only ever replace them, never write into them), configs are copied.
    */
-  async backup(instId, record) {
+  async backup(instId, record, { overrides = [] } = {}) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const dir = path.join(this.backupsDir(instId), stamp);
     const gameDir = this.instances.gameDir(instId);
@@ -505,9 +560,22 @@ class PackLink {
     };
     for (const sub of Object.values(TYPE_DIR)) await copyTree(path.join(gameDir, sub), path.join(dir, 'files', sub), true);
     await copyTree(path.join(gameDir, 'config'), path.join(dir, 'files', 'config'), false);
+    // Anything else the new version writes over (options.txt, scripts, ...) is kept too, and what it adds there is noted.
+    const covered = new Set([...Object.values(TYPE_DIR), 'config']);
+    const other = [];
+    const created = [];
+    for (const rel of overrides) {
+      if (covered.has(rel.split('/')[0])) continue;
+      const from = safeJoin(gameDir, rel);
+      if (!(await exists(from))) { created.push(rel); continue; }
+      const to = safeJoin(path.join(dir, 'other'), rel);
+      await ensureDir(path.dirname(to));
+      await fsp.copyFile(from, to);
+      other.push(rel);
+    }
     await fsp.copyFile(path.join(this.instances.instDir(instId), 'content.json'), path.join(dir, 'content.json')).catch(() => {});
     await fsp.copyFile(path.join(this.instances.instDir(instId), 'instance.json'), path.join(dir, 'instance.json'));
-    await writeJson(path.join(dir, 'pack-backup.json'), { stamp, date: Date.now(), ...record });
+    await writeJson(path.join(dir, 'pack-backup.json'), { stamp, date: Date.now(), ...record, other, created });
     const all = (await fsp.readdir(this.backupsDir(instId)).catch(() => [])).sort().reverse();
     for (const old of all.slice(PACK_BACKUPS_KEPT)) await fsp.rm(path.join(this.backupsDir(instId), old), { recursive: true, force: true });
     return stamp;
@@ -517,7 +585,7 @@ class PackLink {
     const out = [];
     for (const name of (await fsp.readdir(this.backupsDir(instId)).catch(() => [])).sort().reverse()) {
       const rec = await readJson(path.join(this.backupsDir(instId), name, 'pack-backup.json'), null);
-      if (rec) out.push({ stamp: rec.stamp, date: rec.date, action: rec.action, from: rec.from, to: rec.to });
+      if (rec) out.push({ stamp: rec.stamp, date: rec.date, action: rec.action, from: tidyVersion(rec.from), to: tidyVersion(rec.to) });
     }
     return out;
   }
@@ -538,6 +606,14 @@ class PackLink {
       await fsp.rm(live, { recursive: true, force: true });
       await fsp.cp(saved, live, { recursive: true });
     }
+    const rec = await readJson(path.join(dir, 'pack-backup.json'), {});
+    for (const rel of rec.created || []) await fsp.rm(safeJoin(gameDir, rel), { force: true });
+    for (const rel of rec.other || []) {
+      const to = safeJoin(gameDir, rel);
+      await ensureDir(path.dirname(to));
+      await fsp.rm(to, { force: true });
+      await fsp.copyFile(safeJoin(path.join(dir, 'other'), rel), to);
+    }
     await fsp.copyFile(path.join(dir, 'instance.json'), path.join(this.instances.instDir(instId), 'instance.json'));
     if (await exists(path.join(dir, 'content.json'))) await fsp.copyFile(path.join(dir, 'content.json'), path.join(this.instances.instDir(instId), 'content.json'));
     await fsp.rm(dir, { recursive: true, force: true });
@@ -555,13 +631,26 @@ class PackLink {
    *     ones as keepCovered and stay (they come back in `keptDuplicates`).
    * Returns the install result plus { backup, removedCovered: [title], keptDuplicates: [title], keptOff }.
    */
-  async applyVersion(instId, versionId, { action = 'update', keepAdditions = true, keepDisabled = true, removeCovered = [], keepCovered = [], report = () => {} } = {}) {
+  async applyVersion(instId, versionId, { action = 'update', exact, keepAdditions = true, keepDisabled = true, removeCovered = [], keepCovered = [], report = () => {} } = {}) {
     const inst = await this.instances.get(instId);
     if (!isLinkedPack(inst)) throw new Error('This instance is not linked to a modpack.');
-    // Labels first, so "the pack's files" and "your additions" are right before anything is replaced.
-    if (await this.needsLabels(instId)) { report(0.005, 'Sorting pack content from your additions'); await this.label(instId); }
+    // Both archives first: if the new one can only be downloaded by the user, nothing is backed up or removed yet.
+    // The installed version's file list says which configs the pack leaves unchanged; those keep your version.
+    // (A reinstall resets everything.) `exact` is what the review showed: true promised that, false said it can't be done.
+    let before = null;
+    if (action === 'update' && String(versionId) !== String(inst.pack.versionId)) {
+      try { before = overrideHashes((await this.modpacks.packArchive(inst.pack)).path); } catch (e) {
+        if (exact === true) throw new Error(`Junction can no longer read the ${inst.pack.versionName || 'installed'} pack file, so it can't tell which config files to keep. Nothing was changed. Open the review again.`);
+        if (exact === undefined && e.code !== 'PACK_BLOCKED' && isRetryable(e)) throw e; // no review was shown: try again later rather than replace more than needed
+      }
+    }
+    const { path: nextArchive } = await this.modpacks.packArchive(inst.pack, versionId);
+    const shipped = overrideHashes(nextArchive);
+    const keepFiles = new Set([...shipped].filter(([rel, sha1]) => !contentType(rel) && before?.get(rel) === sha1).map(([rel]) => rel));
+    // Labels next, so "the pack's files" and "your additions" are right before anything is replaced.
+    if (await this.needsLabels(instId)) { report(0.005, 'Sorting pack content from your additions'); await this.labelIfPossible(instId); } else await this.label(instId).catch(() => {});
     report(0.01, 'Backing up');
-    const backup = await this.backup(instId, { action, from: inst.pack.versionName, to: null, versionId: inst.pack.versionId });
+    const backup = await this.backup(instId, { action, from: inst.pack.versionName, to: null, versionId: inst.pack.versionId }, { overrides: [...shipped.keys()] });
     const entries = await this.freshEntries(instId);
     const off = new Set();
     for (const t of Object.keys(TYPE_DIR)) {
@@ -577,7 +666,7 @@ class PackLink {
       const mine = Object.keys(entries).filter((rel) => !entries[rel].fromPack && contentType(rel));
       await this.content.removeFiles(instId, mine);
     }
-    const r = await this.modpacks.installFromSource({ source: inst.pack.source, projectId: inst.pack.projectId, versionId, instanceId: instId, report: (p, msg) => report(0.03 + 0.85 * (p ?? 0), msg) });
+    const r = await this.modpacks.installFromSource({ source: inst.pack.source, projectId: inst.pack.projectId, versionId, instanceId: instId, keepFiles, report: (p, msg) => report(0.03 + 0.85 * (p ?? 0), msg) });
     report(0.9, 'Sorting pack content from your additions');
     let manifest = null;
     try { manifest = await this.manifestFor((await this.instances.get(instId)).pack); } catch (e) { r.warnings = [...(r.warnings || []), `Couldn't re-read the pack's file list: ${describeError(e)}`]; }

@@ -11,7 +11,6 @@ contextBridge.exposeInMainWorld('junction', {
     if (!r.ok) {
       const e = new Error(r.error);
       e.code = r.code;
-      e.manualUrl = r.manualUrl;
       throw e;
     }
     return r.data;

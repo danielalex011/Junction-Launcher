@@ -9,7 +9,7 @@ const { BlockedWatcher } = require('../src/core/content/blocked');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'junction-blocked-'));
 
-test('manual downloads: all 14 files are tracked, from the Downloads folder and from "Select files…"', async () => {
+test('manual downloads: all 14 files are tracked, from the Downloads folder and from "Choose file…"', async () => {
   const items = Array.from({ length: 14 }, (_, i) => {
     const body = Buffer.from(`manual mod ${i + 1}`);
     return { title: `Mod ${i + 1}`, fileName: `mod-${i + 1}.jar`, pageUrl: `https://www.curseforge.com/minecraft/mc-mods/m${i + 1}`, sha1: sha1(body), body };

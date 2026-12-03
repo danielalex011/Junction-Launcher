@@ -23,7 +23,7 @@ const { ContentManager } = require('../core/content/manager');
 const { Modpacks } = require('../core/content/modpacks');
 const { PackLink } = require('../core/content/packlink');
 const { describeUnknown, hasFindings } = require('../core/content/vetting');
-const { BlockedWatcher, waitForDownload } = require('../core/content/blocked');
+const { BlockedWatcher } = require('../core/content/blocked');
 const { exportMrpack, exportCurseForge, exportableEntries } = require('../core/content/export');
 const { detectInstance, importInstance, scanLaunchers } = require('../core/content/importer');
 const { listGameVersions } = require('../core/minecraft/versions');
@@ -119,7 +119,7 @@ function handle(channel, fn) {
     } catch (err) {
       console.error(`[${channel}]`, scrub(err?.stack || err, ctx?.settings?.secretValues() || [])); // never the raw error: it can carry a response body or URL with the app ID
       // Download-server errors can carry whole HTML pages: show a plain sentence instead.
-      return { ok: false, error: err instanceof HttpError ? describeError(err) : String(err?.message || err), code: err?.code, manualUrl: err?.manualUrl };
+      return { ok: false, error: err instanceof HttpError ? describeError(err) : String(err?.message || err), code: err?.code };
     }
   });
 }
@@ -133,7 +133,7 @@ function startBlockedSession(instId, items) {
   const sessionId = shortId(8);
   const w = new BlockedWatcher(content, instId, items, app.getPath('downloads'));
   w.on('update', (status) => send('blocked:update', { sessionId, status }));
-  w.on('complete', () => { send('blocked:complete', { sessionId, instanceId: instId }); blockedSessions.delete(sessionId); });
+  w.on('complete', () => send('blocked:complete', { sessionId, instanceId: instId })); // kept until the window closes: it may ask for the status after this
   blockedSessions.set(sessionId, w);
   w.start();
   return { sessionId, status: w.status(), downloadsDir: app.getPath('downloads') };
@@ -473,16 +473,27 @@ function registerIpc() {
   });
 
   // --- modpacks
-  // Packs whose author blocks third-party downloads: open the CurseForge page, wait (cancellable, in Activity) for the zip.
-  const waitForManualPack = async (opts) => {
-    const info = await modpacks.manualPackInfo(opts);
-    if (!info) return null;
-    shell.openExternal(info.pageUrl);
-    return ctx.tasks.run(`Waiting for download… ${info.title}`, async (t) => {
-      t.update(0, `Download ${info.fileName} on the CurseForge page. Junction picks it up from your Downloads folder.`);
-      return waitForDownload({ dir: app.getPath('downloads'), fileName: info.fileName, sha1: info.sha1, signal: t.signal });
-    }, { kind: 'download', icon: 'download' });
+  // A CurseForge pack zip the author only allows from their website. Nothing here runs a task that fails: the handler answers
+  // { blockedPack }, the window asks for the download (pack:watchBlocked) and then asks again.
+  // The cache and the Downloads folder are looked through first: the window only asks when the file really isn't there.
+  const manualPack = async (ref) => {
+    const r = await modpacks.resolveManual(ref || {}, app.getPath('downloads'));
+    return { file: r.file || null, ask: r.need ? { blockedPack: r.need } : null, used: r.file?.from === 'downloads' ? r.file.name : null };
   };
+  const packRef = (inst, versionId = inst.pack?.versionId) => ({ source: inst.pack?.source, projectId: inst.pack?.projectId, versionId });
+  handle('pack:watchBlocked', async ({ source, projectId, versionId }) => {
+    if (source !== 'curseforge') throw new Error('Only CurseForge files are downloaded by hand.');
+    const info = await modpacks.missingArchive({ source, projectId, versionId });
+    if (!info) return { ready: true };
+    const sessionId = shortId(8);
+    const accept = { acceptManualFile: (_inst, item, file) => modpacks.acceptPackZip(item, file) };
+    const w = new BlockedWatcher(accept, null, [{ ...info, title: info.packName }], app.getPath('downloads'));
+    w.on('update', (status) => send('blocked:update', { sessionId, status }));
+    w.on('complete', () => send('blocked:complete', { sessionId }));
+    blockedSessions.set(sessionId, w);
+    w.start();
+    return { sessionId, downloadsDir: app.getPath('downloads') };
+  });
   /**
    * Before a modpack install or update: if it would leave the drive with under 10% or 5 GB free, ask.
    * `estimate` returns the bytes it will write (or null when that can't be told, which never blocks).
@@ -508,16 +519,17 @@ function registerIpc() {
     return { path: ctx.root, ...(d || { free: null, total: null }), minFreeBytes: MIN_FREE_BYTES, minFreePercent: MIN_FREE_PERCENT };
   });
   handle('pack:installFromSource', async (opts) => {
-    const manualFile = opts.source === 'curseforge' ? await waitForManualPack(opts) : null;
-    const scan = await (manualFile ? modpacks.scanArchive(manualFile) : modpacks.scanFromSource(opts)).catch(() => null);
+    const zip = await manualPack({ ...opts, versionId: opts.versionId || (opts.source === 'curseforge' ? (await modpacks.lookupPack(opts.source, opts.projectId)).version.id : null) });
+    if (zip.ask) return zip.ask;
+    const scan = await modpacks.scanFromSource(opts).catch(() => null);
     if (hasFindings(scan) && !opts.acceptUnknown) return { confirmUnknown: describeUnknown(scan) };
-    if (!(await roomForPack(() => (manualFile ? modpacks.estimateArchive(manualFile) : modpacks.estimateFromSource(opts))))) return { cancelled: true };
+    if (!(await roomForPack(() => modpacks.estimateFromSource(opts)))) return { cancelled: true };
     const r = await ctx.tasks.run(`Installing ${opts.title || 'modpack'}`, async (t) => {
-      const res = await modpacks.installFromSource({ ...opts, manualFile, report: t.update });
+      const res = await modpacks.installFromSource({ ...opts, report: t.update });
       try { await packlink.label(res.instance.id); } catch (e) { res.warnings = [...(res.warnings || []), `Couldn't sort pack content from your additions yet: ${e.message}`]; }
       return res;
     }, { kind: 'modpack', icon: 'pack', heavy: true, createsInstance: true });
-    return { ...r, blockedSession: startBlockedSession(r.instance.id, r.blocked) };
+    return { ...r, usedDownload: zip.used, blockedSession: startBlockedSession(r.instance.id, r.blocked) };
   });
   handle('pack:importFile', async (filePath, acceptUnknown = false) => {
     let file = filePath;
@@ -541,8 +553,10 @@ function registerIpc() {
   handle('pack:repair', async (id) => {
     if (running.has(id)) throw new Error('Close the game before repairing its modpack.');
     const inst = await instances.get(id);
+    const zip = await manualPack(packRef(inst));
+    if (zip.ask) return zip.ask;
     const r = await ctx.tasks.run(`Repairing ${inst.name}`, (t) => modpacks.repair(id, { report: t.update }), { instanceId: id, kind: 'repair', icon: 'pack', heavy: true });
-    return { ...r, blockedSession: startBlockedSession(id, r.blocked) };
+    return { ...r, usedDownload: zip.used, blockedSession: startBlockedSession(id, r.blocked) };
   });
   handle('pack:checkUpdate', async (id) => {
     const u = await packlink.checkUpdate(id);
@@ -552,6 +566,8 @@ function registerIpc() {
   // Linked modpacks: labels, the page's header and changelog, review + update / switch / reinstall, undo, unlink.
   handle('pack:label', async (id, force = false) => {
     if (!force && !(await packlink.needsLabels(id))) return { skipped: true };
+    // A zip only the user can download: nothing to sort from, and no error to show (the install labelled the pack's files already).
+    if ((await manualPack(packRef(await instances.get(id)))).ask) return { skipped: true };
     return ctx.tasks.run('Sorting pack content from your additions', () => packlink.label(id), { instanceId: id, kind: 'other', icon: 'pack' });
   });
   const packInfoCache = new Map();
@@ -575,22 +591,34 @@ function registerIpc() {
   });
   handle('pack:versions', async (id) => packlink.versions(id));
   handle('pack:changelog', async (id) => (await packlink.changelog(id)).map((v) => ({ ...v, html: v.bodyFormat === 'markdown' ? marked.parse(v.body || '', { gfm: true }) : v.body, body: undefined })));
-  handle('pack:preview', async (id, versionId) => ctx.tasks.run('Comparing modpack versions', () => packlink.preview(id, versionId), { instanceId: id, kind: 'other', icon: 'pack' }));
+  handle('pack:preview', async (id, versionId) => {
+    const inst = await instances.get(id);
+    const target = await manualPack(packRef(inst, versionId));
+    if (target.ask) return target.ask;
+    await manualPack(packRef(inst)).catch(() => {}); // the installed version's zip too, if it happens to be in Downloads: an exact comparison
+    const p = await ctx.tasks.run('Comparing modpack versions', () => packlink.preview(id, versionId), { instanceId: id, kind: 'other', icon: 'pack' });
+    return { ...p, usedFile: target.file };
+  });
   handle('pack:apply', async (id, versionId, opts = {}) => {
     if (running.has(id)) throw new Error('Close the game before changing its modpack.');
     const inst = await instances.get(id);
     const action = opts.action === 'reinstall' ? 'reinstall' : 'update';
     const p = inst.pack;
+    const zip = await manualPack(packRef(inst, versionId));
+    if (zip.ask) return zip.ask;
+    await manualPack(packRef(inst)).catch(() => {});
     if (!(await roomForPack(() => (['modrinth', 'curseforge'].includes(p?.source) ? modpacks.estimateFromSource({ source: p.source, projectId: p.projectId, versionId }) : null)))) return { cancelled: true };
     const title = action === 'reinstall' ? `Reinstalling ${inst.pack.name}` : `Updating ${inst.name}`;
-    const r = await ctx.tasks.run(title, (t) => packlink.applyVersion(id, versionId, { action, keepAdditions: opts.keepAdditions !== false, keepDisabled: action === 'update', removeCovered: Array.isArray(opts.removeCovered) ? opts.removeCovered.map(String) : [], keepCovered: Array.isArray(opts.keepCovered) ? opts.keepCovered.map(String) : [], report: t.update }), { instanceId: id, kind: 'update', icon: 'pack', heavy: true });
+    const r = await ctx.tasks.run(title, (t) => packlink.applyVersion(id, versionId, { action, exact: typeof opts.exact === 'boolean' ? opts.exact : undefined, keepAdditions: opts.keepAdditions !== false, keepDisabled: action === 'update', removeCovered: Array.isArray(opts.removeCovered) ? opts.removeCovered.map(String) : [], keepCovered: Array.isArray(opts.keepCovered) ? opts.keepCovered.map(String) : [], report: t.update }), { instanceId: id, kind: 'update', icon: 'pack', heavy: true });
     packInfoCache.clear();
     packlink.checkUpdate(id).then((u) => home.recordPack(id, u)).catch(() => {});
-    return { ...r, blockedSession: startBlockedSession(id, r.blocked) };
+    return { ...r, usedDownload: zip.used, blockedSession: startBlockedSession(id, r.blocked) };
   });
   handle('pack:update', async (id, versionId) => {
     if (running.has(id)) throw new Error('Close the game before changing its modpack.');
     const inst = await instances.get(id);
+    const zip = await manualPack(packRef(inst, versionId));
+    if (zip.ask) return zip.ask;
     const r = await ctx.tasks.run(`Updating ${inst.name}`, (t) => packlink.applyVersion(id, versionId, { report: t.update }), { instanceId: id, kind: 'update', icon: 'pack', heavy: true });
     return { ...r, blockedSession: startBlockedSession(id, r.blocked) };
   });
@@ -600,6 +628,10 @@ function registerIpc() {
     return ctx.tasks.run('Undoing modpack change', () => packlink.undo(id, stamp), { instanceId: id, kind: 'update', icon: 'pack' });
   });
   handle('pack:restoreFile', async (id, rel) => {
+    const target = await instances.get(id);
+    const fromZip = !(await instances.readIndex(id)).files[rel]?.packFile?.urls?.length; // the file comes out of the pack zip itself
+    const ask = fromZip ? (await manualPack(packRef(target))).ask : null;
+    if (ask) return ask;
     if (running.has(id)) throw new Error('Close the game first.');
     return ctx.tasks.run(`Restoring ${path.basename(String(rel))}`, () => packlink.restoreFile(id, String(rel)), { instanceId: id, kind: 'repair', icon: 'pack' });
   });
@@ -760,11 +792,12 @@ function registerIpc() {
   handle('blocked:pickFiles', async (sid) => {
     const w = blockedSessions.get(sid);
     if (!w) return null;
-    const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], defaultPath: app.getPath('downloads') });
-    if (r.canceled) return w.status();
-    return w.offer(r.filePaths);
+    const zipOnly = w.items.every((i) => /\.zip$/i.test(i.fileName));
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], defaultPath: app.getPath('downloads'), ...(zipOnly ? { filters: [{ name: 'Zip files', extensions: ['zip'] }] } : {}) });
+    if (r.canceled) return { status: w.status(), message: null };
+    const status = await w.offer(r.filePaths);
+    return { status, message: w.message };
   });
-  handle('blocked:offer', async (sid, paths) => blockedSessions.get(sid)?.offer(paths) || null);
   handle('blocked:cancel', async (sid) => { blockedSessions.get(sid)?.stop(); blockedSessions.delete(sid); });
 
   // --- shell

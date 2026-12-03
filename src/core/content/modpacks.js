@@ -10,6 +10,7 @@ const { CurseForge } = require('../sources/curseforge');
 const { parseLoaderId } = require('../loaders');
 const { readModMetadata } = require('./metadata');
 const { pickFile } = require('./manager');
+const { BlockedWatcher, matchesExpected, notThatFile, PackBlockedError } = require('./blocked');
 const { pickVersion } = require('../sources/choose');
 const { describeError, isRetryable } = require('../http');
 const { currentTask } = require('../taskcontext');
@@ -40,8 +41,8 @@ function mrpackLoader(deps) {
   return { type: 'vanilla' };
 }
 
-/** Extracts override folders into the game directory. Pass an array as `collect` to learn which files were written. */
-async function extractOverrides(zip, prefixes, gameDir, collect = null) {
+/** Extracts override folders into the game directory. Pass an array as `collect` to learn which files were written. Files in `keep` that already exist are left as they are. */
+async function extractOverrides(zip, prefixes, gameDir, collect = null, keep = null) {
   let count = 0;
   for (const prefix of prefixes) {
     const p = prefix.endsWith('/') ? prefix : `${prefix}/`;
@@ -50,6 +51,7 @@ async function extractOverrides(zip, prefixes, gameDir, collect = null) {
       const rel = e.entryName.slice(p.length);
       if (!rel) continue;
       const dest = safeJoin(gameDir, rel);
+      if (keep?.has(normRel(rel)) && (await exists(dest))) continue;
       await ensureDir(path.dirname(dest));
       await fsp.rm(dest, { force: true }); // a new file, never an in-place write: pack backups may share it (hard link)
       await fsp.writeFile(dest, e.getData());
@@ -87,6 +89,17 @@ async function fileState(dest, { sha1, sha512, size } = {}) {
   return { state: ok ? 'ok' : 'wrong', disabled: offExists };
 }
 
+/** Everything the "download it from CurseForge" window and the file check need for a blocked pack zip. */
+function blockedInfo(source, project, version, file) {
+  return {
+    source, projectId: version.projectId, versionId: version.id, packName: project?.title || version.name, versionName: version.versionNumber,
+    fileName: file.filename, sha1: file.sha1 || null, size: file.size || null, fingerprint: file.fingerprint || null,
+    pageUrl: CurseForge.filePageUrl(project, version.id),
+  };
+}
+
+const touch = (file) => fsp.utimes(file, new Date(), new Date()).catch(() => {});
+
 class Modpacks {
   constructor(ctx, instances, content, sources) {
     this.ctx = ctx;
@@ -112,11 +125,11 @@ class Modpacks {
     await this.content.removeFiles(instId, packFiles);
   }
 
-  async installFile(zipPath, { name, icon, pack, instanceId, report = () => {} } = {}) {
+  async installFile(zipPath, { name, icon, pack, instanceId, keepFiles = null, report = () => {} } = {}) {
     const zip = new AdmZip(zipPath);
     const fmt = detectPackFormat(zip);
-    if (fmt === 'mrpack') return this.installMrpack(zip, { name, icon, pack, instanceId, report });
-    if (fmt === 'curseforge') return this.installCurseForge(zip, { name, icon, pack, instanceId, report });
+    if (fmt === 'mrpack') return this.installMrpack(zip, { name, icon, pack, instanceId, keepFiles, report });
+    if (fmt === 'curseforge') return this.installCurseForge(zip, { name, icon, pack, instanceId, keepFiles, report });
     throw new Error('This file is not a Modrinth (.mrpack) or CurseForge modpack.');
   }
 
@@ -277,7 +290,7 @@ class Modpacks {
     return out;
   }
 
-  async installMrpack(zip, { name, icon, pack, instanceId, report }) {
+  async installMrpack(zip, { name, icon, pack, instanceId, keepFiles, report }) {
     const index = JSON.parse(zip.readAsText('modrinth.index.json'));
     if (index.game !== 'minecraft') throw new Error('Not a Minecraft modpack');
     const deps = index.dependencies || {};
@@ -293,7 +306,7 @@ class Modpacks {
     const failedFiles = new Set(errors.map((e) => e.item));
     report(0.82, 'Applying overrides');
     const shipped = [];
-    await extractOverrides(zip, ['overrides', 'client-overrides'], gameDir, shipped);
+    await extractOverrides(zip, ['overrides', 'client-overrides'], gameDir, shipped, keepFiles);
 
     // Record where every file came from so updates & exports work later.
     report(0.88, 'Identifying files');
@@ -321,17 +334,17 @@ class Modpacks {
       const file = pickFile(v);
       const rel = `${TYPE_DIR[type]}/${file.filename}`;
       const item = {
-        title: p?.title || v.name, fileName: file.filename, sha1: file.sha1, size: file.size, rel,
+        title: p?.title || v.name, fileName: file.filename, sha1: file.sha1, size: file.size, fingerprint: file.fingerprint, rel,
         dest: safeJoin(gameDir, rel), source: 'curseforge', projectId: ref.projectID, versionId: v.id,
         icon: p?.icon || null, projectUrl: p?.url || null, versionName: v.versionNumber, fromPack: true,
-        pageUrl: CurseForge.manualDownloadUrl(p, v.id), url: file.url, type,
+        pageUrl: CurseForge.filePageUrl(p, v.id), url: file.url, type,
       };
       if (!file.url) blocked.push(item); else jobs.push(item);
     }
     return { jobs, blocked, warnings };
   }
 
-  async installCurseForge(zip, { name, icon, pack, instanceId, report }) {
+  async installCurseForge(zip, { name, icon, pack, instanceId, keepFiles, report }) {
     const manifest = JSON.parse(zip.readAsText('manifest.json'));
     const mc = manifest.minecraft?.version;
     const loaderEntry = (manifest.minecraft?.modLoaders || []).find((l) => l.primary) || manifest.minecraft?.modLoaders?.[0];
@@ -350,7 +363,7 @@ class Modpacks {
       (done, total) => report(0.1 + 0.75 * (done / Math.max(1, total)), `Downloading mods ${done}/${total}`));
     report(0.88, 'Applying overrides');
     const shipped = [];
-    await extractOverrides(zip, [manifest.overrides || 'overrides'], gameDir, shipped);
+    await extractOverrides(zip, [manifest.overrides || 'overrides'], gameDir, shipped, keepFiles);
     const failed = new Set(errors.map((e) => e.item));
     await this.indexCurseForgeItems(inst.id, jobs.filter((j) => !failed.has(j)));
     await this.recordPackShipped(inst.id, gameDir, shipped);
@@ -414,51 +427,87 @@ class Modpacks {
     return findUnknown(this.sources, entriesFromPack(zip, fmt));
   }
 
-  /** Same for a pack picked in Browse (its archive goes to the cache, which the install needs anyway). null when the author blocks downloads. */
+  /** Same for a pack picked in Browse (its archive goes to the cache, which the install needs anyway). null when the author blocks downloads and the zip isn't here yet. */
   async scanFromSource({ source, projectId, versionId }) {
-    const { file, version } = await this.lookupPack(source, projectId, versionId);
-    if (!file.url) return null;
-    return this.scanArchive(await this.fetchArchive(source, version.id, file));
+    const archive = await this.availableArchive(source, projectId, versionId);
+    return archive ? this.scanArchive(archive) : null;
   }
 
-  /** Estimated install size of a pack picked from Modrinth / CurseForge (downloads the archive into the cache, which the install needs anyway). null when the author blocks downloads. */
+  /** Estimated install size of a pack picked from Modrinth / CurseForge (downloads the archive into the cache, which the install needs anyway). null like scanFromSource. */
   async estimateFromSource({ source, projectId, versionId }) {
-    const { file, version } = await this.lookupPack(source, projectId, versionId);
-    if (!file.url) return null;
-    return this.estimateArchive(await this.fetchArchive(source, version.id, file));
+    const archive = await this.availableArchive(source, projectId, versionId);
+    return archive ? this.estimateArchive(archive) : null;
   }
 
-  /** null when the pack can be downloaded by Junction; otherwise what to wait for in the Downloads folder (the author disabled third-party downloads). */
-  async manualPackInfo({ source, projectId, versionId }) {
-    const { project, version, file } = await this.lookupPack(source, projectId, versionId);
-    if (file.url) return null;
-    return { title: project.title, fileName: file.filename, sha1: file.sha1 || null, pageUrl: CurseForge.manualDownloadUrl(project, version.id), versionId: version.id };
+  async availableArchive(source, projectId, versionId) {
+    const { version, file } = await this.lookupPack(source, projectId, versionId);
+    return file.url ? this.fetchArchive(source, version.id, file) : this.cachedArchive(source, version.id, file);
   }
 
-  /** `manualFile`: the zip the user downloaded from the CurseForge page (kept; only cache copies are deleted). */
-  async installFromSource({ source, projectId, versionId, instanceId, manualFile, name = null, report = () => {} }) {
+  /** What Junction needs from the user for a pack zip it isn't allowed to download; null when it can download it. */
+  async blockedPackInfo({ source, projectId, versionId }) {
     const { project, version, file } = await this.lookupPack(source, projectId, versionId);
-    if (!file.url && manualFile) {
-      report(0.02, `Using ${path.basename(manualFile)}`);
-      return this.installFile(manualFile, {
-        name: name || project.title,
-        icon: project.icon,
-        instanceId,
-        pack: { source, projectId, versionId: version.id, name: project.title, versionName: version.versionNumber, url: project.url },
-        report,
-      });
+    return file.url ? null : blockedInfo(source, project, version, file);
+  }
+
+  /** Like blockedPackInfo, but also null when the user's own download of that zip is already in the cache. */
+  async missingArchive({ source, projectId, versionId }) {
+    if (source !== 'curseforge' || !versionId) return null;
+    const { project, version, file } = await this.lookupPack(source, projectId, versionId);
+    if (file.url || (await this.cachedArchive(source, version.id, file))) return null;
+    return blockedInfo(source, project, version, file);
+  }
+
+  /**
+   * For a pack zip only the website gives out, looks for it before asking: in the cache, then in the Downloads folder.
+   * {} Junction can download it · { file: { name, from: 'cache'|'downloads' } } it is here · { need } the user has to fetch it.
+   */
+  async resolveManual({ source, projectId, versionId }, downloadsDir) {
+    if (source !== 'curseforge' || !versionId) return {};
+    const { project, version, file } = await this.lookupPack(source, projectId, versionId);
+    if (file.url) return {};
+    if (await this.cachedArchive(source, version.id, file)) return { file: { name: file.filename, from: 'cache' } };
+    const need = blockedInfo(source, project, version, file);
+    let used = null;
+    const w = new BlockedWatcher({ acceptManualFile: async (_i, item, f) => { await this.acceptPackZip(item, f); used = path.basename(f); } }, null, [{ ...need, title: need.packName }], downloadsDir);
+    await w.scan(); // one look; a file that isn't the right one is simply passed over here
+    w.stop();
+    return used ? { file: { name: used, from: 'downloads' } } : { need };
+  }
+
+  /** Takes a pack zip the user downloaded from CurseForge: copies it (their file stays) into the cache, if it is exactly the expected file. */
+  async acceptPackZip(expected, filePath) {
+    const dest = this.archivePath('curseforge', expected.versionId, expected.fileName);
+    const tmp = `${dest}.part`;
+    await ensureDir(path.dirname(dest));
+    await fsp.rm(tmp, { force: true });
+    await fsp.copyFile(filePath, tmp);
+    let isPack = false;
+    const same = await matchesExpected(tmp, expected);
+    if (same) { try { isPack = detectPackFormat(new AdmZip(tmp)) === 'curseforge'; } catch { /* not a zip */ } }
+    if (!isPack) {
+      await fsp.rm(tmp, { force: true });
+      throw new Error(same ? `${expected.fileName} isn't a CurseForge modpack zip Junction can read. Download it from CurseForge again.` : notThatFile(expected.fileName));
     }
-    if (!file.url) {
-      const e = new Error(`The author of ${project.title} only allows downloads from the CurseForge website. Download the zip there, then use Import → From file.`);
-      e.manualUrl = CurseForge.manualDownloadUrl(project, version.id);
-      throw e;
-    }
-    report(0.02, `Downloading ${file.filename}`);
-    const cached = await this.fetchArchive(source, version.id, file);
+    await fsp.rm(dest, { force: true });
+    await fsp.rename(tmp, dest);
+    await fsp.utimes(dest, new Date(), new Date()); // a copy keeps the old date; the cache clean-up goes by date
+    await this.pruneArchives(path.dirname(dest));
+    return dest;
+  }
+
+  /** Install a pack picked in Browse, or update an existing instance to another version of it. */
+  async installFromSource({ source, projectId, versionId, instanceId, name = null, keepFiles = null, report = () => {} }) {
+    const { project, version, file } = await this.lookupPack(source, projectId, versionId);
+    const local = file.url ? null : await this.cachedArchive(source, version.id, file);
+    if (!file.url && !local) throw new PackBlockedError(blockedInfo(source, project, version, file));
+    report(0.02, local ? `Using ${file.filename}` : `Downloading ${file.filename}`);
+    const cached = local || (await this.fetchArchive(source, version.id, file));
     return this.installFile(cached, {
       name: name || project.title,
       icon: project.icon,
       instanceId,
+      keepFiles,
       pack: { source, projectId, versionId: version.id, name: project.title, versionName: version.versionNumber, url: project.url },
       report,
     });
@@ -471,28 +520,37 @@ class Modpacks {
     return path.join(this.ctx.paths.cache, 'packs', 'versions', `${source}-${String(versionId).replace(/[^\w.-]/g, '_')}${ext}`);
   }
 
+  /** The cached archive of a version, if it is still exactly that file; else null. */
+  async cachedArchive(source, versionId, file) {
+    const dest = this.archivePath(source, versionId, file.filename);
+    if (!(await matchesExpected(dest, file))) return null;
+    await touch(dest);
+    return dest;
+  }
+
   /** Downloads (once) the archive of a pack version. Keeps the 8 most recent. */
   async fetchArchive(source, versionId, file) {
     const dest = this.archivePath(source, versionId, file.filename);
     if (await exists(dest)) {
-      if (!file.sha1 || (await hashFile(dest, 'sha1')) === String(file.sha1).toLowerCase()) return dest;
+      if (!file.sha1 || (await hashFile(dest, 'sha1')) === String(file.sha1).toLowerCase()) { await touch(dest); return dest; }
     }
     await this.ctx.http.download(file.url, dest, { sha1: file.sha1, sha512: file.sha512, size: file.size });
-    const dir = path.dirname(dest);
-    const all = await Promise.all((await fsp.readdir(dir).catch(() => [])).map(async (n) => ({ n, t: (await fsp.stat(path.join(dir, n)).catch(() => ({ mtimeMs: 0 }))).mtimeMs })));
-    for (const old of all.sort((a, b) => b.t - a.t).slice(8)) await fsp.rm(path.join(dir, old.n), { force: true });
+    await this.pruneArchives(path.dirname(dest));
     return dest;
   }
 
-  /** The archive of a linked pack version (downloaded if needed). Throws a plain sentence when the author blocks downloads. */
+  async pruneArchives(dir) {
+    const all = await Promise.all((await fsp.readdir(dir).catch(() => [])).map(async (n) => ({ n, t: (await fsp.stat(path.join(dir, n)).catch(() => ({ mtimeMs: 0 }))).mtimeMs })));
+    for (const old of all.sort((a, b) => b.t - a.t).slice(8)) await fsp.rm(path.join(dir, old.n), { force: true });
+  }
+
+  /** The archive of a linked pack version: downloaded, or the user's own download. Throws PackBlockedError when neither is possible. */
   async packArchive(pack, versionId = pack.versionId) {
     const { project, version, file } = await this.lookupPack(pack.source, pack.projectId, versionId);
-    if (!file.url) {
-      const e = new Error(`The author of ${project?.title || pack.name} only allows downloads from the CurseForge website, so Junction can't read the pack's file list.`);
-      e.manualUrl = CurseForge.manualDownloadUrl(project, version.id);
-      throw e;
-    }
-    return { path: await this.fetchArchive(pack.source, version.id, file), project, version };
+    if (file.url) return { path: await this.fetchArchive(pack.source, version.id, file), project, version };
+    const local = await this.cachedArchive(pack.source, version.id, file);
+    if (!local) throw new PackBlockedError(blockedInfo(pack.source, project, version, file));
+    return { path: local, project, version };
   }
 
   async checkPackUpdate(instId) {
@@ -543,15 +601,7 @@ class Modpacks {
       throw new Error("This instance wasn't installed from a Modrinth or CurseForge modpack, so there is nothing to repair it against.");
     }
     report(0.02, 'Downloading the pack index');
-    const version = pack.source === 'modrinth' ? await this.sources.modrinth.version(pack.versionId) : (await this.sources.curseforge.files([pack.versionId]))[0];
-    const file = version && pickFile(version);
-    if (!file) throw new Error(`${pack.name} version ${pack.versionName || pack.versionId} can't be found any more.`);
-    if (!file.url) {
-      const e = new Error(`The author of ${pack.name} only allows downloads from the CurseForge website, so Junction can't fetch its file list. Download the zip there, then re-import it.`);
-      e.manualUrl = pack.url;
-      throw e;
-    }
-    const cached = await this.fetchArchive(pack.source, version.id, file);
+    const { path: cached } = await this.packArchive(pack);
     const zip = new AdmZip(cached);
     const fmt = detectPackFormat(zip);
     if (fmt === 'mrpack') return this.repairMrpack(zip, inst, report);

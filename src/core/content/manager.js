@@ -162,9 +162,9 @@ class ContentManager {
 
       if (!file.url) {
         result.blocked.push({
-          title, fileName: file.filename, sha1: file.sha1, size: file.size, rel, dest,
+          title, fileName: file.filename, sha1: file.sha1, size: file.size, fingerprint: file.fingerprint, rel, dest,
           source: v.source, projectId: v.projectId, versionId: v.id, icon: proj?.icon || null,
-          pageUrl: CurseForge.manualDownloadUrl(proj, v.id), projectUrl: proj?.url || null, versionName: v.versionNumber,
+          pageUrl: CurseForge.filePageUrl(proj, v.id), projectUrl: proj?.url || null, versionName: v.versionNumber,
         });
         continue;
       }
@@ -734,6 +734,8 @@ class ContentManager {
         source: blockedItem.source, projectId: blockedItem.projectId, versionId: blockedItem.versionId, title: blockedItem.title,
         versionName: blockedItem.versionName, icon: blockedItem.icon, projectUrl: blockedItem.projectUrl, sha1: blockedItem.sha1,
         fromPack: Boolean(blockedItem.fromPack), meta, metaSize: st.size, metaMtime: st.mtimeMs, installedAt: Date.now(),
+        // a pack file keeps what the pack ships, as labelling would record it ("Restore pack version")
+        ...(blockedItem.fromPack ? { packFile: { rel: blockedItem.rel, sha1: blockedItem.sha1 || null, sha512: null, size: blockedItem.size || null, urls: [], override: false, source: blockedItem.source, projectId: blockedItem.projectId, versionId: blockedItem.versionId } } : {}),
       };
     });
   }

@@ -87,10 +87,10 @@ function unknownFilesDialog(d) {
 
 /** Installs a pack from Modrinth / CurseForge; asks first when it brings files neither platform hosts. */
 async function installPackChecked(opts) {
-  let r = await call('pack:installFromSource', opts);
+  let r = await callPack('pack:installFromSource', opts);
   if (r?.confirmUnknown) {
     if (!(await unknownFilesDialog(r.confirmUnknown))) return { cancelled: true };
-    r = await call('pack:installFromSource', { ...opts, acceptUnknown: true });
+    r = await callPack('pack:installFromSource', { ...opts, acceptUnknown: true });
   }
   return r;
 }
@@ -352,38 +352,114 @@ async function exportDialog(inst, format) {
 }
 
 // ----- blocked downloads
+
+/** Follows one watch of the Downloads folder. onStatus(status) on every change, onDone() once when everything is in. Returns stop(). */
+function followBlocked(sessionId, onStatus, onDone) {
+  let over = false;
+  const finish = () => { if (over) return; over = true; stop(); onDone(); };
+  const offUpdate = on('blocked:update', (e) => { if (e.sessionId === sessionId && !over) onStatus(e.status); });
+  const offDone = on('blocked:complete', (e) => { if (e.sessionId === sessionId) finish(); });
+  let stopped = false;
+  function stop() { if (stopped) return; stopped = true; offUpdate(); offDone(); call('blocked:cancel', sessionId).catch(() => {}); }
+  // The file may have been in Downloads already, before anyone was listening.
+  call('blocked:status', sessionId).then((st) => { if (st && !stopped) { onStatus(st); if (st.every((s) => s.done)) finish(); } }).catch(() => {});
+  return () => { over = true; stop(); };
+}
+
+/**
+ * The "this pack zip can only be downloaded from CurseForge" part of a window: opens the file's page, watches Downloads and
+ * takes a hand-picked zip. onFound() runs once, when the right file is in Junction's cache. Call stop() when the window closes.
+ */
+function blockedPackPanel(info, onFound) {
+  const problem = h('div', { class: 'notice warn blocked-msg', role: 'alert', hidden: true });
+  const say = (text) => { problem.hidden = !text; problem.replaceChildren(...(text ? [icon('alert'), h('span', null, text)] : [])); };
+  const watching = h('div', { class: 'hint blocked-watch' }, h('div', { class: 'spinner', style: { width: '14px', height: '14px' } }), h('span', null, 'Looking in your Downloads folder…'));
+  let sessionId = null;
+  let stopFollow = null;
+  let closed = false;
+  const pick = h('button', { class: 'btn', type: 'button', disabled: true, onclick: async () => {
+    pick.disabled = true;
+    try { const r = await call('blocked:pickFiles', sessionId); if (r && !closed) say(r.message); } catch (e) { say(e.message); } finally { pick.disabled = false; }
+  } }, icon('file', 14), 'Choose file…');
+  const el = h('div', { class: 'blocked-pack' },
+    h('p', null, `The author of ${info.packName} only allows downloads from the CurseForge website. Download `, h('b', null, info.fileName), ' there, then Junction will pick it up.'),
+    h('div', { class: 'row wrap' },
+      h('button', { class: 'btn primary', type: 'button', onclick: () => call('shell:open', info.pageUrl) }, icon('external', 14), 'Open on CurseForge'),
+      pick),
+    watching, problem);
+  const found = () => { if (!closed) onFound(); };
+  call('pack:watchBlocked', { source: info.source, projectId: info.projectId, versionId: info.versionId }).then((r) => {
+    if (r.ready) { found(); return; }
+    if (closed) { call('blocked:cancel', r.sessionId).catch(() => {}); return; }
+    sessionId = r.sessionId;
+    pick.disabled = false;
+    watching.lastChild.textContent = `Watching: ${r.downloadsDir}`;
+    stopFollow = followBlocked(sessionId, (st) => { if (st[0]?.error) say(st[0].error); }, found);
+  }).catch((e) => { watching.hidden = true; say(e.message); });
+  return { el, stop: () => { closed = true; stopFollow?.(); } };
+}
+
+/** Asks for a blocked pack zip in a window of its own. Resolves true once it is here, false if the window was closed. */
+function blockedPackDialog(info) {
+  return new Promise((resolve) => {
+    let got = false;
+    let m = null;
+    const panel = blockedPackPanel(info, () => { got = true; queueMicrotask(() => m.close()); });
+    m = modal({
+      title: `Download ${info.packName} ${info.versionName || ''}`.trim(),
+      body: [panel.el],
+      actions: [{ label: 'Cancel', class: 'ghost' }],
+      backdropClose: false,
+      onClose: () => { panel.stop(); resolve(got); },
+    });
+  });
+}
+
+/** call() for the modpack actions: when the pack zip has to come from the CurseForge website, asks for it and tries again. */
+async function callPack(channel, ...args) {
+  for (;;) {
+    const r = await call(channel, ...args);
+    if (r?.usedDownload) toast(`Using ${r.usedDownload} from your Downloads folder.`, 'info');
+    if (!r?.blockedPack) return r;
+    if (!(await blockedPackDialog(r.blockedPack))) return { cancelled: true };
+  }
+}
+
 function blockedDialog(session, instId) {
   let status = session.status;
   const listBox = h('div', { class: 'list blocked-list' });
   const summary = h('div', { class: 'blocked-sum', 'aria-live': 'polite' });
+  const problem = h('div', { class: 'notice warn blocked-msg', role: 'alert', hidden: true });
+  const say = (text) => { problem.hidden = !text; problem.replaceChildren(...(text ? [icon('alert'), h('span', null, text)] : [])); };
   const render = () => {
     const added = status.filter((s) => s.done).length;
     summary.textContent = `${added} of ${status.length} added${added < status.length ? ` · ${status.length - added} left` : ''}`;
     listBox.replaceChildren(...status.map((s) => h('div', { class: 'item', style: { gridTemplateColumns: '22px 1fr auto' } },
       s.done ? h('span', { style: { color: 'var(--good)' } }, icon('check')) : h('div', { class: 'spinner', style: { width: '14px', height: '14px' } }),
-      h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis' }, s.title), h('div', { class: 'i-file ellipsis' }, s.error ? `⚠ ${s.error}` : s.fileName)),
-      s.done ? h('span', { class: 'badge good plain' }, 'Added') : h('button', { class: 'btn sm', type: 'button', onclick: () => call('shell:open', s.pageUrl) }, icon('external', 14), 'Download page'))));
+      h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis' }, s.title), s.error ? h('div', { class: 'i-file blocked-err' }, `⚠ ${s.error}`) : h('div', { class: 'i-file ellipsis', title: s.fileName }, s.fileName)),
+      s.done ? h('span', { class: 'badge good plain' }, 'Added') : h('button', { class: 'btn sm', type: 'button', onclick: () => call('shell:open', s.pageUrl) }, icon('external', 14), 'Open on CurseForge'))));
   };
   render();
-  const offUpdate = on('blocked:update', ({ sessionId, status: st }) => { if (sessionId === session.sessionId) { status = st; render(); } });
-  const offDone = on('blocked:complete', ({ sessionId }) => {
-    if (sessionId !== session.sessionId) return;
+  let m = null;
+  const stop = followBlocked(session.sessionId, (st) => { status = st; render(); }, () => {
     toast('All manual downloads added', 'good');
-    m.close();
+    status = status.map((s) => ({ ...s, done: true }));
+    queueMicrotask(() => m.close());
     if (state.view === 'instance' && state.params.id === instId) go('instance', state.params);
   });
-  const m = modal({
+  m = modal({
     title: `${status.length} file${status.length > 1 ? 's' : ''} ${status.length > 1 ? 'need' : 'needs'} a manual download`,
     body: [
-      h('p', { style: { margin: 0, lineHeight: 1.5 } }, 'The authors of these files only allow downloads from the CurseForge website. Click each “Download page” and download it in your browser — Junction watches your Downloads folder and moves each file into place automatically.'),
+      h('p', { style: { margin: 0, lineHeight: 1.5 } }, 'The authors of these files only allow downloads from the CurseForge website. Click each “Open on CurseForge” and download the file in your browser. Junction watches your Downloads folder and puts each file into place.'),
       h('div', { class: 'hint' }, `Watching: ${session.downloadsDir}`),
       summary,
+      problem,
       listBox,
     ],
     actions: [
-      { label: 'Select files…', icon: 'file', onClick: async () => { const st = await call('blocked:pickFiles', session.sessionId); if (st) { status = st; render(); } return true; } },
+      { label: 'Choose file…', icon: 'file', onClick: async () => { const r = await call('blocked:pickFiles', session.sessionId); if (r) { status = r.status; render(); say(r.message); } return true; } },
       { label: 'Close', class: 'ghost' },
     ],
-    onClose: () => { offUpdate(); offDone(); if (status.some((s) => !s.done)) { call('blocked:cancel', session.sessionId); toast('Stopped watching for manual downloads. Missing files can be added later with “Add files”.', 'warn'); } },
+    onClose: () => { stop(); if (status.some((s) => !s.done)) toast('Stopped watching for manual downloads. Missing files can be added later with “Add files”.', 'warn'); },
   });
 }

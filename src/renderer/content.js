@@ -307,7 +307,8 @@ async function renderContentTab(inst, type, root, token) {
     h('div'));
   const lockMenu = (anchorEl, it) => popupMenu(anchorEl, [
     ...(it.packChanged ? [{ label: 'Restore pack version', icon: 'refresh', onClick: () => act(async () => {
-      const r = await call('pack:restoreFile', inst.id, it.file);
+      const r = await callPack('pack:restoreFile', inst.id, it.file);
+      if (r.cancelled) return;
       toast(`Restored the pack's ${r.restored.split('/').pop()}`, 'good');
       items = await call('content:list', inst.id, type);
       renderList();

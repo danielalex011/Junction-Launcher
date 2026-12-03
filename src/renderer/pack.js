@@ -207,19 +207,29 @@ async function switchVersionDialog(inst) {
   } catch (e) { box.replaceChildren(h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'), e.message)); }
 }
 
+/** The "your additions" line of the review: `kept` files that simply stay, `covered` ones listed in their own section above it. */
+function additionsLine(kept, covered) {
+  const above = covered === 1 ? 'the mod listed under “Mods you added that the pack now includes”' : 'the mods listed under “Mods you added that the pack now includes”';
+  if (kept) return `${kept === 1 ? '1' : kept} ${covered ? 'other ' : ''}${kept === 1 ? 'file you added yourself stays.' : 'files you added yourself stay.'}`;
+  return covered ? `Apart from ${above}, you have no additions of your own.` : 'You have no additions of your own.';
+}
+
 // ---------------------------------------------------------------- review window (update / switch)
 async function packReviewDialog(inst, target) {
   const body = h('div', { class: 'pack-review' }, loading('Reading both versions of the modpack…'));
   let goBtn;
   const running = state.running.get(inst.id) === 'running';
   let dupes = []; // your own copies of mods the pack now ships: { rel, title, fromTemplate, on }
+  let exact; // whether the review on screen compares with the installed version's own file list
+  let panel = null; // asking for a pack zip that only the CurseForge website gives out
+  let closed = false;
   const m = modal({
     title: `Update ${inst.pack.name}`,
     body: [body],
     actions: [
       { label: 'Cancel', class: 'ghost' },
       { label: 'Update', class: 'primary', icon: 'arrowUp', disabled: true, onClick: async () => {
-        const r = await call('pack:apply', inst.id, target.id, { action: 'update', removeCovered: dupes.filter((d) => d.on).map((d) => d.rel), keepCovered: dupes.filter((d) => !d.on).map((d) => d.rel) });
+        const r = await callPack('pack:apply', inst.id, target.id, { action: 'update', exact, removeCovered: dupes.filter((d) => d.on).map((d) => d.rel), keepCovered: dupes.filter((d) => !d.on).map((d) => d.rel) });
         if (r.cancelled) return true; // low disk space and the user chose Cancel: keep the window open
         await handleInstallResult({ ...r, installed: [] }, inst.id);
         if (r.removedCovered?.length) toast(`Removed your own copy of ${r.removedCovered.slice(0, 3).join(', ')}${r.removedCovered.length > 3 ? ` and ${r.removedCovered.length - 3} more` : ''}: the pack includes ${r.removedCovered.length === 1 ? 'it' : 'them'} now.`, 'info', 9000);
@@ -228,57 +238,101 @@ async function packReviewDialog(inst, target) {
         go('instance', { id: inst.id });
       } },
     ],
+    onClose: () => { closed = true; panel?.stop(); },
   });
   m.el.style.width = 'min(880px, 100%)';
   goBtn = m.el.querySelectorAll('.m-foot .btn')[1];
-  let p;
-  try { p = await call('pack:preview', inst.id, target.id); } catch (e) { body.replaceChildren(h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'), e.message)); return; }
-  const older = new Date(p.to.date) < new Date(p.from.date || 0);
-  m.el.querySelector('.m-head h2').textContent = `${older ? 'Switch' : 'Update'} ${inst.pack.name} to ${p.to.versionName}`;
-  goBtn.replaceChildren(icon('arrowUp'), `${older ? 'Switch' : 'Update'} to ${p.to.versionName}`);
-  goBtn.disabled = running;
+  const load = async () => {
+    let p;
+    try { p = await call('pack:preview', inst.id, target.id); } catch (e) { body.replaceChildren(h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'), e.message)); return; }
+    if (closed) return;
+    panel?.stop(); panel = null;
+    if (p.blockedPack) {
+      // Update stays off until the zip is here; then the normal review replaces this.
+      goBtn.disabled = true;
+      m.el.querySelector('.m-head h2').textContent = `Update ${inst.pack.name} to ${p.blockedPack.versionName}`;
+      panel = blockedPackPanel(p.blockedPack, () => { body.replaceChildren(loading('Found it. Reading both versions of the modpack…')); load(); });
+      body.replaceChildren(panel.el);
+      return;
+    }
+    exact = p.exact;
+    const older = new Date(p.to.date) < new Date(p.from.date || 0);
+    m.el.querySelector('.m-head h2').textContent = `${older ? 'Switch' : 'Update'} ${inst.pack.name} to ${p.to.versionName}`;
+    goBtn.replaceChildren(icon('arrowUp'), `${older ? 'Switch' : 'Update'} to ${p.to.versionName}`);
+    goBtn.disabled = running;
 
-  const modRow = (r, kind) => h('div', { class: `item rv-row ${kind}` },
-    avatar({ icon: r.icon, title: r.title }, 'xs'),
-    h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis', title: r.title }, r.title), h('div', { class: 'i-file ellipsis' }, TYPES[r.type] || '')),
-    kind === 'upd' && r.sameName ? h('div', { class: 'rv-ver ellipsis', title: `${r.toVersionName}: same file name, new contents` }, h('b', null, r.toVersionName), h('span', { class: 'faint' }, ' (new contents)'))
-      : kind === 'upd' ? h('div', { class: 'rv-ver ellipsis', title: `${r.fromVersionName} → ${r.toVersionName}` }, h('span', { class: 'faint' }, r.fromVersionName || '?'), ' → ', h('b', null, r.toVersionName || '?'))
-      : h('div', { class: 'rv-ver ellipsis' }, r.toVersionName || ''));
-  const group = (title, cls, rows, render, open = true) => (rows.length ? h('details', { class: 'rv-group', open },
-    h('summary', null, h('span', { class: `rv-dot ${cls}` }), `${title}`, h('span', { class: 'count' }, String(rows.length))),
-    h('div', { class: 'list rv-list' }, rows.map(render))) : null);
-  dupes = p.covered.map((c) => ({ ...c, on: true }));
-  const dupeGroup = dupes.length ? h('details', { class: 'rv-group', open: true },
-    h('summary', null, h('span', { class: 'rv-dot del' }), 'Your copies the pack now includes', h('span', { class: 'count' }, String(dupes.length))),
-    h('div', { class: 'hint', style: { margin: '0', padding: '8px 12px 6px' } }, "The pack ships these now. Ticked ones are removed so the pack's copy is used; untick one to keep yours (two copies of the same mod can stop the game from starting)."),
-    h('div', { class: 'list rv-list' }, dupes.map((d) => h('label', { class: 'item rv-row', style: { gridTemplateColumns: '22px minmax(0, 1fr) auto', cursor: 'pointer' } },
-      h('input', { type: 'checkbox', checked: true, 'aria-label': `Remove your copy of ${d.title}`, onchange: (e) => { d.on = e.target.checked; } }),
-      h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis', title: d.title }, d.title), h('div', { class: 'i-file ellipsis' }, d.fromTemplate ? `Added from the template “${d.fromTemplate}”` : 'Added by you')),
-      h('span', { class: 'muted small' }, 'Remove my copy'))))) : null;
-  const cfg = [...p.config.changed.map((r) => ['Changed', r]), ...p.config.added.map((r) => ['New', r]), ...p.config.removed.map((r) => ['No longer in the pack', r])];
-  const gameChange = p.to.mcVersion !== p.from.mcVersion || p.to.loader?.type !== p.from.loader?.type || p.to.loader?.version !== p.from.loader?.version;
-  body.replaceChildren(
-    h('div', { class: 'rv-head' },
-      h('span', { class: 'vpill' }, p.from.versionName || '?'), icon('arrowLeft', 14), h('span', { class: `vpill ${older ? '' : 'new'}` }, p.to.versionName), releaseBadge(p.to.releaseType),
-      h('span', { class: 'muted small' }, `${p.updated.length} updated · ${p.added.length} added · ${p.removed.length} removed · ${p.unchanged} unchanged`)),
-    gameChange ? h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'),
-      `This version moves to Minecraft ${p.to.mcVersion} with ${LOADER[p.to.loader?.type] || p.to.loader?.type} ${p.to.loader?.version || ''} (you have ${p.from.mcVersion}, ${loaderLabel(inst)}). Make a copy of your worlds first: worlds opened in a newer version can't safely go back.`) : null,
-    p.exact ? null : h('div', { class: 'notice info', style: { margin: 0 } }, icon('info'), "The installed version couldn't be read, so this compares with the files that are in the instance now."),
-    group('Updated', 'upd', p.updated, (r) => modRow(r, 'upd')),
-    group('Added by the pack', 'add', p.added, (r) => modRow(r, 'add')),
-    group('Removed by the pack', 'del', p.removed, (r) => modRow(r, 'del')),
-    dupeGroup,
-    cfg.length ? h('details', { class: 'rv-group' },
-      h('summary', null, h('span', { class: 'rv-dot cfg' }), 'Config files', h('span', { class: 'count' }, String(cfg.length))),
-      h('div', { class: 'rv-cfg' }, cfg.map(([k, r]) => h('div', null, h('span', { class: `badge plain ${k === 'No longer in the pack' ? 'bad' : k === 'New' ? 'good' : 'warn'}` }, k), h('code', null, r))))) : null,
-    h('div', { class: 'rv-keep' },
-      h('div', null, icon('check', 14), p.keptAdditions ? (p.keptAdditions === 1 ? '1 file you added yourself stays.' : `${p.keptAdditions} files you added yourself stay.`) : 'You have no additions of your own.'),
-      p.keptDisabled.length ? h('div', null, icon('check', 14), `${p.keptDisabled.length === 1 ? '1 pack mod you turned off stays off' : `${p.keptDisabled.length} pack mods you turned off stay off`}: ${p.keptDisabled.slice(0, 4).join(', ')}${p.keptDisabled.length > 4 ? '…' : ''}`) : null,
-      ...(p.replacedChanged || []).map((c) => h('div', { class: 'warn' }, icon('alert', 14), c.replaced
-        ? `${c.title}: your changed file is replaced with the pack's version.`
-        : `${c.title}: your changed file is removed, because ${p.to.versionName} no longer includes it.`)),
-      h('div', null, icon('info', 14), 'Mods, resource packs, shaders and configs are backed up first, so you can undo this.')),
-    running ? h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'), 'Minecraft is running from this instance. Close the game first.') : null);
+    const modRow = (r, kind) => h('div', { class: `item rv-row ${kind}` },
+      avatar({ icon: r.icon, title: r.title }, 'xs'),
+      h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis', title: r.title }, r.title), h('div', { class: 'i-file ellipsis' }, TYPES[r.type] || '')),
+      kind === 'upd' && r.sameName ? h('div', { class: 'rv-ver ellipsis', title: `${r.toVersionName}: same file name, new contents` }, h('b', null, r.toVersionName), h('span', { class: 'faint' }, ' (new contents)'))
+        : kind === 'upd' ? h('div', { class: 'rv-ver ellipsis', title: `${r.fromVersionName} → ${r.toVersionName}` }, h('span', { class: 'faint' }, r.fromVersionName || '?'), ' → ', h('b', null, r.toVersionName || '?'))
+        : h('div', { class: 'rv-ver ellipsis' }, r.toVersionName || ''));
+    const group = (title, cls, rows, render, open = true) => (rows.length ? h('details', { class: 'rv-group', open },
+      h('summary', null, h('span', { class: `rv-dot ${cls}` }), `${title}`, h('span', { class: 'count' }, String(rows.length))),
+      h('div', { class: 'list rv-list' }, rows.map(render))) : null);
+    dupes = p.covered.map((c) => ({ ...c, on: true }));
+    const dupeGroup = dupes.length ? h('details', { class: 'rv-group', open: true },
+      h('summary', null, h('span', { class: 'rv-dot del' }), 'Mods you added that the pack now includes', h('span', { class: 'count' }, String(dupes.length))),
+      h('div', { class: 'hint', style: { margin: '0', padding: '8px 12px 6px' } }, "The pack ships these now. Ticked ones are removed so the pack's copy is used; untick one to keep yours (two copies of the same mod can stop the game from starting)."),
+      h('div', { class: 'list rv-list' }, dupes.map((d) => h('label', { class: 'item rv-row', style: { gridTemplateColumns: '22px minmax(0, 1fr) auto', cursor: 'pointer' } },
+        h('input', { type: 'checkbox', checked: true, 'aria-label': `Remove your copy of ${d.title}`, onchange: (e) => { d.on = e.target.checked; } }),
+        h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis', title: d.title }, d.title), h('div', { class: 'i-file ellipsis' }, d.fromTemplate ? `Added from the template “${d.fromTemplate}”` : 'Added by you')),
+        h('span', { class: 'muted small' }, 'Remove my copy'))))) : null;
+    const mine = p.config.replaced;
+    const cfg = [
+      ...mine.map((r) => [p.exact ? 'Your version is replaced' : 'Differs: replaced', 'warn', r]),
+      ...p.config.changed.map((r) => ['Changed', 'warn', r]),
+      ...p.config.added.map((r) => ['New', 'good', r]),
+      ...p.config.restored.map((r) => ['Put back', 'good', r]),
+      ...p.config.kept.map((r) => ['Yours is kept', 'good', r]),
+      ...p.config.removed.map((r) => ['No longer shipped (kept)', 'plain', r]),
+    ];
+    const files = (n) => (n === 1 ? '1 config file' : `${n} config files`);
+    const old = p.from.versionName || 'installed';
+    const one = mine.length === 1;
+    const listed = one ? 'It is listed first under Config files. Undo update brings it back.' : 'They are listed first under Config files. Undo update brings them back.';
+    const mineNote = mine.length ? h('div', { class: 'notice warn rv-mine', style: { margin: 0 } }, icon('alert'), h('span', null, p.exact
+      ? `${files(mine.length)} that ${p.to.versionName} changes or adds ${one ? 'is' : 'are'} also different on this computer (changed by you or by the game) and will be replaced. ${listed}`
+      : `${files(mine.length)} here ${one ? 'differs' : 'differ'} from ${p.to.versionName} and will be replaced. ${listed}`)) : null;
+    const exactHow = p.missing?.fileName ? `download ${p.missing.fileName} from CurseForge and open this again` : `open this again once the ${old} pack file can be read`;
+    const inexact = p.exact ? null : h('div', { class: 'notice info', style: { margin: 0 } }, icon('info'), h('span', { class: 'grow' },
+      p.missing?.noFile ? `Junction doesn't have the ${old} pack file` : `Junction couldn't read the ${old} pack file`,
+      `, so this compares with the files in your instance now. It can't tell which config files the pack changed, so every one that differs is replaced. For an exact comparison that keeps your version of the files the pack didn't change, ${exactHow}.`,
+      p.missing && !p.missing.noFile ? ` ${p.missing.why || ''}` : null),
+      p.missing?.pageUrl ? h('button', { class: 'btn ghost sm', type: 'button', onclick: () => call('shell:open', p.missing.pageUrl) }, icon('external', 13), 'Open on CurseForge') : null);
+    const using = p.usedFile ? h('div', { class: 'hint rv-using' }, p.usedFile.from === 'downloads' ? `Using ${p.usedFile.name} from your Downloads folder.` : `Using ${p.usedFile.name}, which you downloaded from CurseForge.`) : null;
+    const gameChange = p.to.mcVersion !== p.from.mcVersion || p.to.loader?.type !== p.from.loader?.type || p.to.loader?.version !== p.from.loader?.version;
+    body.replaceChildren(
+      using,
+      h('div', { class: 'rv-head' },
+        h('span', { class: 'vpill' }, p.from.versionName || '?'), icon('arrowLeft', 14), h('span', { class: `vpill ${older ? '' : 'new'}` }, p.to.versionName), releaseBadge(p.to.releaseType),
+        h('span', { class: 'muted small' }, `${p.updated.length} updated · ${p.added.length} added · ${p.removed.length} removed · ${p.unchanged} unchanged`)),
+      gameChange ? h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'),
+        `This version moves to Minecraft ${p.to.mcVersion} with ${LOADER[p.to.loader?.type] || p.to.loader?.type} ${p.to.loader?.version || ''} (you have ${p.from.mcVersion}, ${loaderLabel(inst)}). Make a copy of your worlds first: worlds opened in a newer version can't safely go back.`) : null,
+      inexact,
+      mineNote,
+      group('Updated', 'upd', p.updated, (r) => modRow(r, 'upd')),
+      group('Added by the pack', 'add', p.added, (r) => modRow(r, 'add')),
+      group('Removed by the pack', 'del', p.removed, (r) => modRow(r, 'del')),
+      dupeGroup,
+      cfg.length || p.config.same ? h('details', { class: 'rv-group', open: mine.length > 0 },
+        h('summary', null, h('span', { class: 'rv-dot cfg' }), 'Config files', h('span', { class: 'count' }, String(cfg.length)), p.config.same ? h('span', { class: 'muted small' }, `${p.config.same} unchanged`) : null),
+        h('div', { class: 'rv-cfg' }, cfg.map(([k, cls, r]) => h('div', null, h('span', { class: `badge plain ${cls}` }, k), h('code', null, r))))) : null,
+      h('div', { class: 'rv-keep' },
+        h('div', { class: 'rv-additions' }, icon('check', 14), additionsLine(p.keptAdditions, p.covered.length)),
+        p.config.kept.length ? h('div', { class: 'rv-configs-kept' }, icon('check', 14), p.config.kept.length === 1
+          ? "1 config file that differs on this computer stays as it is: the pack didn't change it between these versions."
+          : `${p.config.kept.length} config files that differ on this computer stay as they are: the pack didn't change them between these versions.`) : null,
+        p.keptDisabled.length ? h('div', null, icon('check', 14), `${p.keptDisabled.length === 1 ? '1 pack mod you turned off stays off' : `${p.keptDisabled.length} pack mods you turned off stay off`}: ${p.keptDisabled.slice(0, 4).join(', ')}${p.keptDisabled.length > 4 ? '…' : ''}`) : null,
+        ...(p.replacedChanged || []).map((c) => h('div', { class: 'warn' }, icon('alert', 14), c.replaced
+          ? `${c.title}: your changed file is replaced with the pack's version.`
+          : `${c.title}: your changed file is removed, because ${p.to.versionName} no longer includes it.`)),
+        h('div', null, icon('info', 14), 'Mods, resource packs, shaders, configs and every other file the pack overwrites are backed up first, so you can undo this.')),
+      running ? h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'), 'Minecraft is running from this instance. Close the game first.') : null);
+    m.el.tabIndex = -1;
+    m.el.focus({ preventScroll: true }); // the window itself, not one of its sections
+  };
+  await load();
 }
 
 // ---------------------------------------------------------------- Settings → Modpack
@@ -325,7 +379,7 @@ function reinstallDialog(inst) {
     actions: [
       { label: 'Cancel', class: 'ghost' },
       { label: 'Reinstall', class: 'primary', icon: 'download', onClick: async () => {
-        const r = await call('pack:apply', inst.id, inst.pack.versionId, { action: 'reinstall', keepAdditions: keep });
+        const r = await callPack('pack:apply', inst.id, inst.pack.versionId, { action: 'reinstall', keepAdditions: keep });
         if (r.cancelled) return true;
         await handleInstallResult({ ...r, installed: [] }, inst.id);
         toast(`Reinstalled ${inst.pack.name}. Use "Undo reinstall" if you need anything back.`, 'good', 8000);
