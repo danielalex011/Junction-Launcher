@@ -9,6 +9,16 @@
   One search for both sites. No ads, no telemetry, no lock-in.
 </p>
 
+## Download
+
+Get Junction from the **[Releases page](https://github.com/danielalex011/Junction-Launcher/releases)**. It's for Windows only and still a pre-release. Open the newest release and pick one file:
+
+- **`Junction-<version>-win-x64.exe`**: the installer. Best for most people, because it updates itself.
+- **`Junction-<version>-win-x64.msi`**: the same app as an MSI installer, if you prefer those. It doesn't update itself.
+- **`Junction-<version>-win-x64.zip`**: a portable copy. Unzip it anywhere and run `Junction.exe`. It doesn't update itself either.
+
+You can ignore the other files (`latest.yml` and `.blockmap`), which are there for the updater. The installer isn't code-signed yet, so Windows may say "Windows protected your PC". Click **More info**, then **Run anyway**.
+
 <p align="center">
   <img src="docs/screenshots/home.png" alt="Junction's Home page: recent instances, an updates bar and popular modpacks">
 </p>
@@ -19,7 +29,7 @@
 
 New to Minecraft launchers? Four steps:
 
-1. **Install Junction.** Download the installer (`.exe` or `.msi`) or the zip from the Releases page and run it. Windows may say "Windows protected your PC" because the installer isn't code-signed yet: click **More info, then Run anyway**.
+1. **Install Junction.** Get it as described under [Download](#download) and run it.
 2. **Sign in.** Click **Sign in** at the bottom left and use the Microsoft account you bought Minecraft Java Edition with. You sign in on Microsoft's own page, so your password never goes through Junction. (No Minecraft account? Browsing and installing still work.)
 3. **Make an instance.** An instance is its own copy of Minecraft with its own mods and worlds. Click **New instance** and keep the suggestions, or open **Browse**, pick a modpack and click **Install**. If you are not sure which mod loader to pick, **Fabric** is a good default; **Vanilla** means no mods.
 4. **Press Play.** The first launch downloads the game and the right Java for you, so it takes a few minutes.
@@ -104,8 +114,8 @@ Junction is **pre-release**. Expect a few rough edges, and please report anythin
 
 - Forge for Minecraft versions older than 1.13 isn't supported (its installers can't run without a window). Fabric, Quilt and vanilla work on old versions.
 - Launchers installed to a non-default folder aren't found automatically. Use *Import → Browse for a folder…* for those.
-- The installed version (the `.exe` installer) checks GitHub for new versions on startup and once a day, and asks before installing. The zip and the `.msi` don't update themselves: new versions are on the [Releases page](../../releases).
-- The installer isn't code-signed yet, so Windows may show "Windows protected your PC". Click **More info → Run anyway**.
+- The installed version (the `.exe` installer) checks GitHub for new versions on startup and once a day, and asks before installing. The zip and the `.msi` don't update themselves: get new versions the same way as the first one (see [Download](#download)).
+
 ## Publishing a release (maintainer notes)
 
 1. Bump `version` in `package.json`, run `npm test`, commit and push to `main`.
