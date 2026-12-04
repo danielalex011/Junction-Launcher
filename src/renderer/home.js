@@ -48,25 +48,47 @@ function homeSection(title, sub, ...kids) {
     ...kids);
 }
 
-/** What the update badges need, per instance, from Home's cached list: { [id]: { count, pack, packVersionId } }. */
+/** What the update badges need, per instance, from Home's cached list: { [id]: { count, pack, pack2 } } (each pack's update on its own). */
 function badgeMap(updates) {
-  return Object.fromEntries(updates.map((u) => [u.instanceId, { count: u.count, pack: u.pack ? u.pack.versionName : null, packVersionId: u.pack ? u.pack.versionId : null }]));
+  return Object.fromEntries(updates.map((u) => [u.instanceId, { count: u.count, pack: u.pack || null, pack2: u.pack2 || null }]));
 }
 
 /**
- * The small "↑ 13" (mod updates) or "↑ 4.2.0" (modpack update) badge on an instance card. Clicking it opens that instance's review.
+ * The small "↑ 13" (mod updates) or "↑ 4.2.0" (modpack update) badges on an instance card. With two linked packs each pack's update
+ * has its own badge (the second pack's in the two-pack colour), and each opens that pack's own review, so one is never updated by accident.
  * `info` comes from the cache only, so it costs no API calls.
  */
 function updateBadge(instanceId, info) {
-  if (!info || (!info.count && !info.pack)) return null;
+  if (!info || (!info.count && !info.pack && !info.pack2)) return null;
   const mods = `${info.count} mod update${info.count === 1 ? '' : 's'}`;
-  const tip = info.pack
-    ? `Modpack update: ${info.pack} is available${info.count ? `, plus ${mods}` : ''}. Click to review.`
-    : `${mods} available. Click to review.`;
-  return h('button', {
-    class: 'upd-badge', type: 'button', title: tip, 'aria-label': tip,
-    onclick: (e) => { e.stopPropagation(); reviewHomeUpdates({ instanceId, count: info.count, pack: info.pack ? { versionId: info.packVersionId, versionName: info.pack } : null }, e.currentTarget); },
-  }, `↑ ${info.pack || info.count}`);
+  const one = (p, second) => {
+    const tip = `${second ? 'Second pack' : 'Modpack'} update: ${p.name ? `${p.name} ` : ''}${p.versionName} is available${info.count ? `, plus ${mods}` : ''}. Click to review.`;
+    return h('button', {
+      class: `upd-badge${second ? ' second' : ''}`, type: 'button', title: tip, 'aria-label': tip,
+      onclick: (e) => { e.stopPropagation(); reviewHomeUpdates({ instanceId, [second ? 'pack2' : 'pack']: p }, e.currentTarget); },
+    }, `↑ ${p.versionName}`);
+  };
+  const badges = [info.pack ? one(info.pack, false) : null, info.pack2 ? one(info.pack2, true) : null].filter(Boolean);
+  if (!badges.length) {
+    const tip = `${mods} available. Click to review.`;
+    return h('button', {
+      class: 'upd-badge', type: 'button', title: tip, 'aria-label': tip,
+      onclick: (e) => { e.stopPropagation(); reviewHomeUpdates({ instanceId, count: info.count }, e.currentTarget); },
+    }, `↑ ${info.count}`);
+  }
+  return badges.length === 1 ? badges[0] : h('span', { class: 'upd-badges' }, ...badges);
+}
+
+/** Home's update list: one row per pack update (main and second pack apart) and one for an instance's mod updates. */
+function updateRows(updates) {
+  const rows = [];
+  for (const u of updates) {
+    const base = { instanceId: u.instanceId, name: u.name, icon: u.icon, iconSrc: u.iconSrc, iconVersion: u.iconVersion };
+    if (u.pack) rows.push({ ...base, what: `${u.pack.name ? `${packShort(u.pack.name)} ` : ''}${u.pack.versionName} available`, review: { instanceId: u.instanceId, pack: u.pack } });
+    if (u.pack2) rows.push({ ...base, what: `${u.pack2.name ? `${packShort(u.pack2.name)} ` : ''}${u.pack2.versionName} available (second pack)`, review: { instanceId: u.instanceId, pack2: u.pack2 } });
+    if (u.count) rows.push({ ...base, what: `${u.count} ${u.pack || u.pack2 ? 'mod ' : ''}update${u.count === 1 ? '' : 's'}`, review: { instanceId: u.instanceId, count: u.count } });
+  }
+  return rows;
 }
 
 /** A compact instance card for the sideways row (also what the Library grid uses, with `badge` from the cache). */
@@ -137,9 +159,10 @@ function updatesBar(d) {
   const shown = d.updates.slice(0, 5);
   const more = d.updates.length - shown.length;
   const modsOnly = d.summary.mods > 0;
-  const onlyPack = !modsOnly && d.updates.length === 1;
+  const list = updateRows(d.updates);
+  const onlyPack = !modsOnly && list.length === 1;
   const reviewAllBtn = modsOnly || onlyPack
-    ? h('button', { class: 'btn sm primary', type: 'button', onclick: (e) => (modsOnly ? reviewAllUpdates(e.currentTarget) : reviewHomeUpdates(d.updates[0], e.currentTarget)) }, icon('arrowUp', 14), modsOnly ? 'Review all' : 'Review')
+    ? h('button', { class: 'btn sm primary', type: 'button', onclick: (e) => (modsOnly ? reviewAllUpdates(e.currentTarget) : reviewHomeUpdates(list[0].review, e.currentTarget)) }, icon('arrowUp', 14), modsOnly ? 'Review all' : 'Review')
     : null;
   const toggle = h('button', { class: `btn ghost icon sm upd-toggle${open ? ' open' : ''}`, type: 'button', 'aria-expanded': String(open), title: open ? 'Hide the list' : 'Show the list',
     onclick: () => { homeUi.updOpen = !homeUi.updOpen; saveUpdOpen(homeUi.updOpen); if (homeUi.cache) drawHome(homeUi.cache, renderTokenNow()); } }, icon('chevronDown', 16));
@@ -148,11 +171,11 @@ function updatesBar(d) {
     h('div', { class: 'upd-text grow' }, d.summary.text),
     h('span', { class: 'muted small upd-checked' }, checked),
     reviewAllBtn, toggle);
-  const rows = open ? h('div', { class: 'upd-rows' }, d.updates.map((u) => h('div', { class: 'upd-mini' },
-    avatar(u, 'sm'),
-    h('div', { class: 'upd-mini-name ellipsis', title: u.name }, u.name),
-    h('div', { class: 'muted small upd-mini-what' }, [u.pack ? `${u.pack.versionName} available` : null, u.count ? `${u.count} ${u.pack ? 'mod ' : ''}update${u.count === 1 ? '' : 's'}` : null].filter(Boolean).join(' · ')),
-    h('button', { class: 'btn sm', type: 'button', onclick: (e) => reviewHomeUpdates(u, e.currentTarget) }, 'Review')))) : null;
+  const rows = open ? h('div', { class: 'upd-rows' }, list.map((r) => h('div', { class: 'upd-mini' },
+    avatar(r, 'sm'),
+    h('div', { class: 'upd-mini-name ellipsis', title: r.name }, r.name),
+    h('div', { class: 'muted small upd-mini-what ellipsis', title: r.what }, r.what),
+    h('button', { class: 'btn sm', type: 'button', onclick: (e) => reviewHomeUpdates(r.review, e.currentTarget) }, 'Review')))) : null;
   return h('div', { class: 'upd-wrap' }, bar, rows);
 }
 
@@ -226,6 +249,7 @@ function afterUpdateReview() {
 async function reviewHomeUpdates(u, btn) {
   // A new modpack version: its review window lives on the instance page.
   if (u.pack) { go('instance', { id: u.instanceId, review: u.pack.versionId }); return; }
+  if (u.pack2) { go('instance', { id: u.instanceId, tab: 'settings', review2: u.pack2.versionId }); return; }
   btn.disabled = true;
   try {
     const inst = await call('inst:get', u.instanceId).catch((e) => { if (/Instance not found/.test(e.message)) return null; throw e; });

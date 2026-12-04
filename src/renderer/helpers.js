@@ -139,6 +139,17 @@ function avatar(item, size = '') {
 }
 
 /** A linked modpack that was also given a template ("Modpack + template"). Plain packs with a few hand-added mods are not. */
+/**
+ * A shorter name for a long pack name, for every mention after the first full one in a window: the part before " [" or " (",
+ * e.g. "Tensura: New World [Tensura Quests | Tensura Addons]" -> "Tensura: New World". Short names stay as they are.
+ */
+function packShort(name) {
+  const full = String(name || '').trim();
+  const cut = full.search(/\s[[(]/);
+  const short = cut > 0 ? full.slice(0, cut).trim() : full;
+  return short.length >= 3 ? short : full;
+}
+
 function isCombined(inst) { return Boolean(inst?.linked && (inst?.template?.name || inst?.pack2?.name)); }
 
 /** Which layer a content item is in: 'pack' (the main linked pack), 'pack2' (the second linked pack) or 'mine'. Same rule as core/instances.js. */

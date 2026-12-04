@@ -95,6 +95,6 @@ test('home state carries the summary built from the cached counts and pack updat
   const st = await s.home.state();
   assert.equal(st.summary.mods, 4);
   assert.equal(st.summary.instances, 2);
-  assert.equal(st.summary.text, '2 instances have 4 updates · Beta 4.2.0 available');
-  assert.deepEqual(st.updates.find((u) => u.name === 'Beta').pack, { versionId: 'v2', versionName: '4.2.0' });
+  assert.equal(st.summary.text, '2 instances have 4 updates · Beta Pack 4.2.0 available', 'named by the pack');
+  assert.deepEqual(st.updates.find((u) => u.name === 'Beta').pack, { versionId: 'v2', versionName: '4.2.0', name: 'Beta Pack', layer: 'pack' });
 });

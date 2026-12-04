@@ -515,7 +515,7 @@ test('switching to an older version is "Go back", a newer one is "Update"', asyn
 
   const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
   const ui = read('src/renderer/pack.js');
-  assert.match(ui, /older \? `Go back to \$\{p\.to\.versionName\}` : `Update \$\{inst\.pack\.name\} to \$\{p\.to\.versionName\}`/);
+  assert.match(ui, /older \? `Go back to \$\{p\.to\.versionName\}` : `Update \$\{P\.name\} to \$\{p\.to\.versionName\}`/);
   assert.match(ui, /\$\{goWord\(older\)\} to \$\{p\.to\.versionName\}/);
   assert.match(ui, /const goWord = \(older\) => packReviewWords\(older\)\.go/);
   assert.match(read('src/main/main.js'), /needsLabels\(id\)\)\) \{[\s\S]{0,200}packlink\.repairLabels\(id\)/);

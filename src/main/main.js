@@ -409,7 +409,7 @@ function registerIpc() {
   });
   const homeView = async (d) => { const added = await instances.addedCounts().catch(() => ({})); return ({ ...d, recent: d.recent.map((i) => ({ ...withState(i), addedCount: added[i.id] || 0 })), updates: d.updates.map((u) => ({ ...u, iconSrc: withState({ ...u, id: u.instanceId }).iconSrc })) }); };
   // Cached update info for the badges on instance cards (no network): { [instanceId]: { count, pack: versionName|null } }
-  handle('home:badges', async () => Object.fromEntries((await home.state()).updates.map((u) => [u.instanceId, { count: u.count, pack: u.pack ? u.pack.versionName : null, packVersionId: u.pack ? u.pack.versionId : null }])));
+  handle('home:badges', async () => Object.fromEntries((await home.state()).updates.map((u) => [u.instanceId, { count: u.count, pack: u.pack, pack2: u.pack2 }])));
   handle('quick:mods', async () => instances.modIndex());
   // ---- appearance: the background picture lives in <data>/appearance (copied there, never linked)
   const dropBackgrounds = () => { try { for (const f of fs.readdirSync(bgDir())) if (BG_FILE.test(f)) fs.rmSync(path.join(bgDir(), f), { force: true }); } catch { /* nothing there yet */ } };
@@ -670,12 +670,13 @@ function registerIpc() {
     const inst = await instances.get(id);
     if (!inst.pack) return withState(inst);
     home.recordPack(id, null).catch(() => {});
+    home.recordPack2(id, null).catch(() => {});
     if (inst.pack2) await secondpack.unlink(id); // the second pack only works on top of the main one: its files become yours too
     return withState(await instances.update(id, { pack: null, unlinkedPack: inst.pack }));
   });
 
-  // Second linked modpack: link a template layer (convert), add its missing files, unlink it. Stage 1: no version changes yet.
-  const pack2Ref = (inst) => ({ source: inst.pack2?.source, projectId: inst.pack2?.projectId, versionId: inst.pack2?.versionId });
+  // Second linked modpack: link a template layer (convert), add its missing files, its own version changes (v0.2.8), unlink it.
+  const pack2Ref = (inst, versionId = inst.pack2?.versionId) => ({ source: inst.pack2?.source, projectId: inst.pack2?.projectId, versionId });
   const cleanRef = (ref) => ({ source: String(ref?.source || ''), projectId: String(ref?.projectId ?? ''), versionId: String(ref?.versionId ?? ''), name: ref?.name ? String(ref.name) : null });
   handle('pack2:candidates', async (id) => secondpack.candidates(id));
   handle('pack2:versions', async (id, ref) => secondpack.versions(id, cleanRef(ref)));
@@ -706,8 +707,37 @@ function registerIpc() {
     const r = await ctx.tasks.run(`Adding ${inst.pack2?.name || 'second pack'} files`, (t) => secondpack.addMissing(id, { expect, report: t.update }), { instanceId: id, kind: 'update', icon: 'pack', heavy: true });
     return { ...r, usedDownload: zip.used, blockedSession: startBlockedSession(id, r.blocked) };
   });
+  handle('pack2:icon', async (id) => secondpack.icon(id));
+  handle('pack2:checkUpdate', async (id) => {
+    const inst = await instances.get(id);
+    const u = await secondpack.checkUpdate(id);
+    home.recordPack2(id, u, inst.pack2?.projectId).catch(() => {});
+    return u;
+  });
+  handle('pack2:versionList', async (id) => secondpack.versionList(id));
+  handle('pack2:updatePreview', async (id, versionId) => {
+    const inst = await instances.get(id);
+    const target = await manualPack(pack2Ref(inst, String(versionId)));
+    if (target.ask) return target.ask;
+    await manualPack(pack2Ref(inst)).catch(() => {}); // the installed version's zip too, if it is in Downloads: an exact comparison
+    const p = await ctx.tasks.run(`Comparing ${inst.pack2?.name || 'second pack'} versions`, () => secondpack.updatePreview(id, String(versionId)), { instanceId: id, kind: 'other', icon: 'pack' });
+    return { ...p, usedFile: target.file };
+  });
+  handle('pack2:apply', async (id, versionId, opts = {}) => {
+    if (running.has(id)) throw new Error('Close the game before changing its modpack.');
+    const inst = await instances.get(id);
+    const zip = await manualPack(pack2Ref(inst, String(versionId)));
+    if (zip.ask) return zip.ask;
+    await manualPack(pack2Ref(inst)).catch(() => {});
+    const expect = opts.expect && typeof opts.expect === 'object' ? { add: Number(opts.expect.add), remove: Number(opts.expect.remove) } : null;
+    const r = await ctx.tasks.run(`Updating ${inst.pack2?.name || 'second pack'} in ${inst.name}`, (t) => secondpack.applyVersion(id, String(versionId), { exact: typeof opts.exact === 'boolean' ? opts.exact : undefined, expect, report: t.update }), { instanceId: id, kind: 'update', icon: 'pack', heavy: true });
+    const now = await instances.get(id);
+    secondpack.checkUpdate(id).then((u) => home.recordPack2(id, u, now.pack2?.projectId)).catch(() => {});
+    return { ...r, usedDownload: zip.used, blockedSession: startBlockedSession(id, r.blocked) };
+  });
   handle('pack2:unlink', async (id) => {
     if (running.has(id)) throw new Error('Close the game first.');
+    home.recordPack2(id, null).catch(() => {});
     await secondpack.unlink(id);
     return withState(await instances.get(id));
   });
@@ -1056,7 +1086,7 @@ app.whenReady().then(async () => {
   modpacks = new Modpacks(ctx, instances, content, sources);
   packlink = new PackLink(ctx, instances, content, modpacks, sources);
   secondpack = new SecondPack(ctx, instances, content, modpacks, sources, packlink, templates);
-  home = new Home(ctx, instances, content, sources, packlink);
+  home = new Home(ctx, instances, content, sources, packlink, secondpack);
   // One-time catch-up for older "modpack + template" instances; runs again harmlessly (instances that have a template are skipped). Names only in the log.
   templates.backfillInstances().then((done) => { if (done.length) console.log(`Template backfill: ${done.length} instance(s): ${done.map((d) => `${d.instance} -> ${d.template}`).join('; ')}`); }).catch(() => {});
   news = new News(ctx);

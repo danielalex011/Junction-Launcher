@@ -377,9 +377,173 @@ test('unlinking the second pack makes its files yours again; unlinking the main 
 });
 
 // ------------------------------------------------------------------ wiring and the rule
+// ------------------------------------------------------------------ the second pack's own updates (v0.2.8)
+// Ember Pack 1.1 (same Minecraft, loader 0.17.6): Ember Core 1.0 -> 1.1, Ember Tools dropped, Ember Bloom added, ember-ui v2,
+// ember.toml changed, ember-bloom.toml new. Ember Pack 2.0 (beta) is for Minecraft 26.2.
+async function withMissing() {
+  const s = await converted();
+  await s.second.addMissing(s.id);
+  return s;
+}
+const mainLayer = (s) => Object.fromEntries(Object.entries(index(s).files).filter(([, e]) => layerOf(e) === 'pack').map(([rel, e]) => [rel, e.sha1]));
+
+test('second pack: its own update check and version list (another Minecraft version is listed, and marked)', async () => {
+  const s = await converted();
+  const u = await s.second.checkUpdate(s.id);
+  assert.deepEqual([u.versionId, u.versionName], ['emb11', '1.1'], 'the newest release, not the 26.2 beta');
+  const list = await s.second.versionList(s.id);
+  assert.deepEqual(list.map((v) => [v.id, v.current, v.otherGame]), [['emb20', false, true], ['emb11', false, false], ['emb10', true, false]]);
+  assert.equal(await s.second.checkUpdate(s.emberId), null, 'no second pack, nothing to check');
+});
+
+test('second pack update review: exact, only its own layer, the main pack\'s files and configs win, nothing is written', async () => {
+  const s = await withMissing();
+  const before = snapshot(s.gd);
+  const p = await s.second.updatePreview(s.id, 'emb11');
+  assert.equal(p.layer, 'pack2');
+  assert.equal(p.exact, true, 'compared with the record of 1.0');
+  assert.equal(p.blocked, null);
+  assert.equal(p.older, false);
+  assert.deepEqual(p.updated.map((r) => r.rel).sort(), ['mods/embercore-1.1.jar', 'resourcepacks/ember-ui.zip']);
+  assert.deepEqual(p.added.map((r) => r.rel), ['mods/emberbloom-1.0.jar']);
+  assert.deepEqual(p.removed.map((r) => r.rel), ['mods/embertools-2.0.jar']);
+  assert.deepEqual(p.config.changed, ['config/ember.toml']);
+  assert.deepEqual(p.config.added, ['config/ember-bloom.toml']);
+  assert.equal(p.mainConfigs, 1, 'lantern.toml is the main pack\'s: never compared or written');
+  assert.deepEqual(p.mainCovers, ['sodium-0.6.0', 'zoomify-2.15']);
+  assert.deepEqual(p.plan, { add: 3, remove: 2, keep: 1 }, 'adds Core 1.1, Bloom and ui v2; removes Core 1.0 and ui v1; keeps Extras');
+  assert.deepEqual([p.loader.from.version, p.loader.to.version], ['0.17.5', '0.17.6']);
+  assert.deepEqual(snapshot(s.gd), before, 'the review writes nothing');
+  await assert.rejects(s.second.updatePreview(s.id, 'emb10'), /is the version you have/);
+});
+
+test('second pack update: only its own files change, configs like the main pack\'s, the loader, one backup and Undo', async () => {
+  const s = await withMissing();
+  const main = mainLayer(s);
+  const mine = fs.readFileSync(path.join(s.gd, 'mods', 'mine.jar'));
+  const lantern = fs.readFileSync(path.join(s.gd, 'config', 'lantern.toml'), 'utf8');
+  await s.content.setEnabled(s.id, 'mods/embercore-1.0.jar', false); // turned off: the new version stays off
+  await assert.rejects(s.second.applyVersion(s.id, 'emb11', { expect: { add: 9, remove: 2 } }), /changed since the review/);
+  assert.equal((await s.packs.history(s.id))[0].action, 'add-missing', 'a stale review makes no backup');
+  const r = await s.second.applyVersion(s.id, 'emb11', { exact: true, expect: { add: 3, remove: 2 } });
+  assert.deepEqual(r.added.sort(), ['mods/emberbloom-1.0.jar', 'mods/embercore-1.1.jar', 'resourcepacks/ember-ui.zip']);
+  assert.deepEqual(r.removed.sort(), ['mods/embercore-1.0.jar', 'resourcepacks/ember-ui.zip']);
+  assert.equal(r.keptOff, 1);
+  assert.equal(r.loader.version, '0.17.6');
+  const inst = await s.instances.get(s.id);
+  assert.deepEqual([inst.pack2.versionId, inst.pack2.versionName, inst.loader.version, inst.pack.versionId], ['emb11', '1.1', '0.17.6', 'lan419']);
+  const idx = index(s);
+  for (const rel of [...r.added, 'mods/ember-extras-1.0.jar']) assert.equal(layerOf(idx.files[rel]), 'pack2', rel);
+  assert.equal(idx.files['mods/embercore-1.0.jar'], undefined);
+  assert.ok(!fs.existsSync(path.join(s.gd, 'mods', 'embercore-1.0.jar')) && !fs.existsSync(path.join(s.gd, 'mods', 'embercore-1.0.jar.disabled')));
+  assert.ok(fs.existsSync(path.join(s.gd, 'mods', 'embercore-1.1.jar.disabled')), 'it was off, so its new version is off too');
+  assert.equal(fs.readFileSync(path.join(s.gd, 'resourcepacks', 'ember-ui.zip'), 'utf8'), 'ember ui v2');
+  assert.equal(fs.readFileSync(path.join(s.gd, 'config', 'ember.toml'), 'utf8'), 'embers = 5');
+  assert.equal(fs.readFileSync(path.join(s.gd, 'config', 'ember-bloom.toml'), 'utf8'), 'bloom = true');
+  assert.equal(fs.readFileSync(path.join(s.gd, 'config', 'lantern.toml'), 'utf8'), lantern, 'the main pack wins its config');
+  assert.deepEqual(mainLayer(s), main, 'the main pack\'s files are not touched');
+  assert.deepEqual(fs.readFileSync(path.join(s.gd, 'mods', 'mine.jar')), mine, 'yours are not touched');
+  assert.equal(layerOf(idx.files['mods/embertools-1.9.jar']), 'mine', 'your other version of Ember Tools stays yours');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(s.instances.instDir(s.id), 'pack-record-2.json'), 'utf8')).versionId, 'emb11');
+  assert.equal(await s.second.checkUpdate(s.id), null);
+  const hist = await s.packs.history(s.id);
+  assert.deepEqual([hist[0].layer, hist[0].action, hist[0].from, hist[0].to, hist[0].canUndo], ['pack2', 'update', '1.0', '1.1', true]);
+  await s.packs.undo(s.id, hist[0].stamp);
+  const back = await s.instances.get(s.id);
+  assert.deepEqual([back.pack2.versionId, back.loader.version], ['emb10', '0.17.5']);
+  assert.ok(fs.existsSync(path.join(s.gd, 'mods', 'embercore-1.0.jar.disabled')) && !fs.existsSync(path.join(s.gd, 'mods', 'embercore-1.1.jar.disabled')));
+  assert.equal(fs.readFileSync(path.join(s.gd, 'config', 'ember.toml'), 'utf8'), 'embers = 3');
+  assert.ok(!fs.existsSync(path.join(s.gd, 'config', 'ember-bloom.toml')), 'a config the update added goes with Undo');
+});
+
+test('second pack update: a config you changed that the pack didn\'t is kept; one the pack changed is replaced (in the backup)', async () => {
+  const s = await withMissing();
+  // Pretend 1.0 already shipped 1.1's ember-bloom.toml: the pack didn't change it, yours differs -> kept.
+  const f = path.join(s.instances.instDir(s.id), 'pack-record-2.json');
+  const rec = JSON.parse(fs.readFileSync(f, 'utf8'));
+  rec.config.push({ rel: 'config/ember-bloom.toml', sha1: crypto.createHash('sha1').update('bloom = true').digest('hex') });
+  fs.writeFileSync(f, JSON.stringify(rec));
+  fs.writeFileSync(path.join(s.gd, 'config', 'ember-bloom.toml'), 'bloom = false');
+  fs.writeFileSync(path.join(s.gd, 'config', 'ember.toml'), 'embers = 99');
+  const p = await s.second.updatePreview(s.id, 'emb11');
+  assert.deepEqual(p.config.kept, ['config/ember-bloom.toml']);
+  assert.deepEqual(p.config.replaced, ['config/ember.toml']);
+  await s.second.applyVersion(s.id, 'emb11', { exact: true });
+  assert.equal(fs.readFileSync(path.join(s.gd, 'config', 'ember-bloom.toml'), 'utf8'), 'bloom = false');
+  assert.equal(fs.readFileSync(path.join(s.gd, 'config', 'ember.toml'), 'utf8'), 'embers = 5');
+});
+
+test('second pack update: files you never added (Add missing files) stay out; new ones and updates of yours come in', async () => {
+  const s = await converted(); // only Ember Core is in the layer: Extras, the ui pack and ember.toml were never added
+  const p = await s.second.updatePreview(s.id, 'emb11');
+  assert.deepEqual(p.plan, { add: 2, remove: 1, keep: 0 }, 'Core 1.0 -> 1.1, Bloom is new');
+  assert.deepEqual(p.notAdded, ['ember-extras-1.0', 'ember-ui']);
+  assert.equal(p.notAddedConfigs, 1, 'ember.toml was never added: not "restored"');
+  assert.deepEqual(p.config.added, ['config/ember-bloom.toml']);
+  const r = await s.second.applyVersion(s.id, 'emb11', { exact: true, expect: { add: 2, remove: 1 } });
+  assert.deepEqual(r.added.sort(), ['mods/emberbloom-1.0.jar', 'mods/embercore-1.1.jar']);
+  assert.ok(!fs.existsSync(path.join(s.gd, 'config', 'ember.toml')) && !fs.existsSync(path.join(s.gd, 'resourcepacks', 'ember-ui.zip')));
+  assert.equal((await s.second.summary(s.id)).missingFiles, 2, 'still offered by Add missing files, for 1.1 now');
+});
+
+test('second pack update to another Minecraft version or loader type is refused before anything happens', async () => {
+  const s = await withMissing();
+  const before = snapshot(s.gd);
+  const p = await s.second.updatePreview(s.id, 'emb20');
+  assert.match(p.blocked, /Ember Pack 2\.0 is for Minecraft 26\.2 with fabric, but this instance is on Minecraft 26\.1\.2 with fabric, set by Lantern Pack\. The second pack can't change those/);
+  const histBefore = (await s.packs.history(s.id)).length;
+  await assert.rejects(s.second.applyVersion(s.id, 'emb20'), /is for Minecraft 26\.2.*Nothing was changed/);
+  assert.equal((await s.packs.history(s.id)).length, histBefore, 'no backup');
+  assert.deepEqual(snapshot(s.gd), before);
+  assert.equal((await s.instances.get(s.id)).pack2.versionId, 'emb10');
+});
+
+test('second pack picture: stored with the pack, or found from another instance that follows it', async () => {
+  const s = await converted();
+  assert.equal(await s.second.icon(s.id), null, 'Ember Pack has no picture on the mock site');
+  await s.instances.update(s.emberId, { icon: 'https://cdn.modrinth.com/data/EMBER/icon.png' });
+  assert.equal(await s.second.icon(s.id), 'https://cdn.modrinth.com/data/EMBER/icon.png');
+  assert.equal((await s.instances.get(s.id)).pack2.icon, 'https://cdn.modrinth.com/data/EMBER/icon.png', 'kept');
+  await s.instances.update(s.emberId, { icon: 'C:\\pictures\\mine.png' });
+  await s.instances.update(s.id, { pack2: { ...(await s.instances.get(s.id)).pack2, icon: null } });
+  assert.equal(await s.second.icon(s.id), null, 'a local picture is never used as the pack\'s');
+});
+
+test('home: each pack\'s update on its own row, named by its pack; a stale second-pack update is dropped', async () => {
+  const s = await converted();
+  const { Home } = require('../src/core/home');
+  const home = new Home(s.ctx, s.instances, { checkUpdates: async () => [] }, s.sources, s.packs, s.second);
+  await home.refresh({ force: true });
+  let st = await home.state();
+  const u = st.updates.find((x) => x.instanceId === s.id);
+  assert.deepEqual(u.pack, { versionId: 'lan420', versionName: '4.2.0', name: 'Lantern Pack', layer: 'pack' });
+  assert.deepEqual(u.pack2, { versionId: 'emb11', versionName: '1.1', name: 'Ember Pack', layer: 'pack2' });
+  assert.equal(st.updates.find((x) => x.instanceId === s.emberId).pack2, null, 'Ember Pack as a main pack is not a second pack');
+  assert.equal(st.summary.packs, 3, 'Lantern and Ember for the two-pack instance, Ember for the Ember instance');
+  await s.second.applyVersion(s.id, 'emb11');
+  st = await home.state();
+  assert.equal(st.updates.find((x) => x.instanceId === s.id).pack2, null, 'already on 1.1: not shown');
+  await home.recordPack2(s.id, { versionId: 'emb11', versionName: '1.1' }, 'OTHER');
+  assert.equal((await home.state()).updates.find((x) => x.instanceId === s.id).pack2, null, 'an update for another project is never shown');
+});
+
+test('renderer: second pack review and Home rows use the pack\'s own channels; long names get a short form', () => {
+  const r = (f) => fs.readFileSync(path.join(ROOT, 'src', 'renderer', f), 'utf8');
+  const pack = r('pack.js');
+  assert.match(pack, /two \? 'pack2:updatePreview' : 'pack:preview'/);
+  assert.match(pack, /callPack\('pack2:apply', inst\.id, target\.id, \{ exact, expect: plan \}\)/);
+  assert.match(pack, /goBtn\.disabled = running \|\| Boolean\(p\.blocked\)/);
+  assert.match(r('secondpack.js'), /switchVersionDialog\(inst, 'pack2'\)/);
+  assert.match(r('home.js'), /review2: u\.pack2\.versionId/);
+  const packShort = new Function(`${r('helpers.js').match(/function packShort[\s\S]*?\n\}/)[0]}; return packShort;`)();
+  assert.equal(packShort('Tensura: New World [Tensura Quests | Tensura Addons]'), 'Tensura: New World');
+  assert.equal(packShort('Tensura All The Slime 1'), 'Tensura All The Slime 1');
+  assert.equal(packShort('[Big] Pack'), '[Big] Pack', 'nothing before the bracket: the full name');
+});
+
 test('wiring: IPC handlers, the renderer file, and inst:update never sets pack2 from the page', () => {
   const main = fs.readFileSync(path.join(ROOT, 'src', 'main', 'main.js'), 'utf8');
-  for (const ch of ['pack2:candidates', 'pack2:versions', 'pack2:summary', 'pack2:convertPreview', 'pack2:convert', 'pack2:missingPreview', 'pack2:addMissing', 'pack2:unlink']) assert.ok(main.includes(`handle('${ch}'`), ch);
+  for (const ch of ['pack2:candidates', 'pack2:versions', 'pack2:summary', 'pack2:convertPreview', 'pack2:convert', 'pack2:missingPreview', 'pack2:addMissing', 'pack2:unlink', 'pack2:icon', 'pack2:checkUpdate', 'pack2:versionList', 'pack2:updatePreview', 'pack2:apply']) assert.ok(main.includes(`handle('${ch}'`), ch);
   assert.match(main, /const \{ pack2: _p2, unlinkedPack2: _u2, \.\.\.rest \} = patch/);
   const html = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'index.html'), 'utf8');
   assert.ok(html.indexOf('secondpack.js') > html.indexOf('pack.js') && html.indexOf('secondpack.js') < html.indexOf('content.js'));

@@ -7,21 +7,24 @@
 //     content.json and instance.json are written: no file is downloaded, changed or deleted. Your own additions are not touched.
 //   - missingPreview / addMissing: the second pack's files that aren't here yet, as a separate step with its own review.
 //   - summary: what the Settings tab and the Content list show (layer size, missing files, which loader build is used and why).
+//   - checkUpdate / versionList / updatePreview / applyVersion: the second pack's own version changes (v0.2.8). They only touch the
+//     files the second pack owns, never move the instance to another Minecraft version or loader type, and make one backup (Undo).
 //   - unlink: the second pack's files become your additions again.
 const fsp = require('fs').promises;
 const path = require('path');
 const AdmZip = require('adm-zip');
-const { isLinkedPack, hasSecondPack, layerOf } = require('../instances');
+const { isLinkedPack, hasSecondPack, layerOf, TYPE_DIR } = require('../instances');
 const { contentType } = require('./modpacks');
-const { pickLoader, packFileOf, fileKey, fileStem, prettyName } = require('./packlink');
+const { pickLoader, packFileOf, fileKey, fileStem, prettyName, comparePacks } = require('./packlink');
 const { readModMetadata } = require('./metadata');
 const { safeJoin, ensureDir, exists, matchKey } = require('../util');
-const { describeError } = require('../http');
+const { describeError, isRetryable } = require('../http');
 const { CurseForge } = require('../sources/curseforge');
 
 const sha = (s) => String(s || '').toLowerCase();
 const sameRef = (a, b) => a && b && a.source === b.source && String(a.projectId) === String(b.projectId);
 const titleOf = (e, rel) => e?.title || e?.meta?.name || prettyName(rel);
+const webIcon = (u) => (typeof u === 'string' && /^https:\/\//i.test(u) ? u : null); // a pack's picture on Modrinth / CurseForge (never a local file)
 const sameLoader = (a, b) => (a?.type || 'vanilla') === (b?.type || 'vanilla') && String(a?.version || '') === String(b?.version || '');
 
 class SecondPack {
@@ -82,10 +85,10 @@ class SecondPack {
     for (const o of await this.instances.list()) {
       if (!isLinkedPack(o) || !sameRef(o.pack, ref) || String(o.pack.versionId) !== String(ref.versionId)) continue;
       const rec = await this.packlink.storedRecord(o).catch(() => null);
-      if (rec) return { m: rec, pack: { source: o.pack.source, projectId: String(o.pack.projectId), versionId: String(o.pack.versionId), name: o.pack.name, versionName: o.pack.versionName || rec.versionName || null, url: o.pack.url || null } };
+      if (rec) return { m: rec, pack: { source: o.pack.source, projectId: String(o.pack.projectId), versionId: String(o.pack.versionId), name: o.pack.name, versionName: o.pack.versionName || rec.versionName || null, url: o.pack.url || null, icon: webIcon(o.pack.icon) || webIcon(o.icon) } };
     }
     const m = await this.packlink.manifestFor({ source: ref.source, projectId: ref.projectId, versionId: ref.versionId });
-    return { m, pack: { source: ref.source, projectId: String(ref.projectId), versionId: String(m.version?.id ?? ref.versionId), name: m.project?.title || ref.name || m.name, versionName: m.version?.versionNumber || m.versionName || null, url: m.project?.url || null } };
+    return { m, pack: { source: ref.source, projectId: String(ref.projectId), versionId: String(m.version?.id ?? ref.versionId), name: m.project?.title || ref.name || m.name, versionName: m.version?.versionNumber || m.versionName || null, url: m.project?.url || null, icon: webIcon(m.project?.icon) } };
   }
 
   /** Why this pack version can't be the second pack (another Minecraft version or loader type), or null. */
@@ -332,16 +335,7 @@ class SecondPack {
     report(0.92, `Adding to the ${pack2.name} layer`);
     const done = [...downloads.filter((f) => !failed.has(f)), ...written];
     await this.instances.withIndex(instId, async (idx) => {
-      for (const f of done) {
-        const full = safeJoin(gameDir, f.rel);
-        idx.files[f.rel] = {
-          ...(idx.files[f.rel] || {}),
-          source: f.source || (f.override ? 'pack' : 'local'), projectId: f.projectId ?? undefined, versionId: f.versionId ?? undefined,
-          title: f.title || undefined, versionName: f.versionName || undefined, icon: f.icon || undefined, sha1: f.sha1 || undefined,
-          fromPack: false, fromPack2: true, packFile: packFileOf(f), packChanged: undefined,
-          meta: f.rel.startsWith('mods/') && (await exists(full)) ? readModMetadata(full) : null, metaSize: undefined, metaMtime: undefined, installedAt: Date.now(),
-        };
-      }
+      for (const f of done) idx.files[f.rel] = await this.layerEntry(idx.files[f.rel], f, safeJoin(gameDir, f.rel));
       idx.packLabels2 = { versionId: String(pack2.versionId), at: Date.now() };
     });
     await this.modpacks.recordFailures(instId, errors.map(({ item: f, error }) => ({
@@ -353,6 +347,13 @@ class SecondPack {
     const pick = pickLoader(await this.mainLoader(inst), pack2.loader, { mainName: inst.pack.name, secondName: pack2.name });
     const loaderChanged = !sameLoader(pick.loader, inst.loader);
     if (loaderChanged) await this.instances.update(instId, { loader: pick.loader });
+    const blockedOut = await this.blockedItems(gameDir, blocked, warnings);
+    report(1, blocked.length ? `${blocked.length} files need a manual download` : 'Done');
+    return { backup, added: done.map((f) => f.rel), configs, loader: loaderChanged ? pick.loader : null, warnings, failed: await this.modpacks.failedDownloads(instId), blocked: blockedOut };
+  }
+
+  /** Files only the user can download, for the manual-download flow (into the second pack's layer). */
+  async blockedItems(gameDir, blocked, warnings) {
     // Blocked files from an older record have no page link yet: one CurseForge lookup gives every project's page.
     const noPage = blocked.filter((f) => !f.blocked?.pageUrl && f.projectId != null);
     if (noPage.length) {
@@ -361,16 +362,293 @@ class SecondPack {
         for (const f of noPage) { const p = projects.get(String(f.projectId)); if (p) f.blocked = { pageUrl: CurseForge.filePageUrl(p, f.versionId) }; }
       } catch (e) { warnings.push(`Couldn't look up the CurseForge pages for ${noPage.length} files: ${describeError(e)}`); }
     }
-    report(1, blocked.length ? `${blocked.length} files need a manual download` : 'Done');
+    return blocked.map((f) => ({
+      title: f.title || prettyName(f.rel), fileName: path.basename(f.rel), sha1: f.sha1, size: f.size, rel: f.rel, dest: safeJoin(gameDir, f.rel),
+      source: 'curseforge', projectId: f.projectId, versionId: f.versionId, icon: f.icon || null, projectUrl: null, versionName: f.versionName,
+      fromPack: false, layer: 'pack2', pageUrl: f.blocked?.pageUrl || null, url: null, type: f.type,
+    }));
+  }
+
+  /** The index entry for a second-pack file that is now on disk. */
+  async layerEntry(old, f, full) {
     return {
-      backup, added: done.map((f) => f.rel), configs, loader: loaderChanged ? pick.loader : null, warnings,
-      failed: await this.modpacks.failedDownloads(instId),
-      blocked: blocked.map((f) => ({
-        title: f.title || prettyName(f.rel), fileName: path.basename(f.rel), sha1: f.sha1, size: f.size, rel: f.rel, dest: safeJoin(gameDir, f.rel),
-        source: 'curseforge', projectId: f.projectId, versionId: f.versionId, icon: f.icon || null, projectUrl: null, versionName: f.versionName,
-        fromPack: false, layer: 'pack2', pageUrl: f.blocked?.pageUrl || null, url: null, type: f.type,
-      })),
+      ...(old || {}),
+      source: f.source || (f.override ? 'pack' : 'local'), projectId: f.projectId ?? undefined, versionId: f.versionId ?? undefined,
+      title: f.title || undefined, versionName: f.versionName || undefined, icon: f.icon || undefined, sha1: f.sha1 || undefined,
+      fromPack: false, fromPack2: true, packFile: packFileOf(f), packChanged: undefined,
+      meta: f.rel.startsWith('mods/') && (await exists(full)) ? readModMetadata(full) : null, metaSize: undefined, metaMtime: undefined, installedAt: Date.now(),
     };
+  }
+
+  // ---- the second pack's own version changes (v0.2.8) ---------------------------------------------
+
+  /** Newest release of the second pack, if it is newer than the installed one (by date, like the main pack's check). */
+  async checkUpdate(instId) {
+    const inst = await this.instances.get(instId);
+    if (!hasSecondPack(inst)) return null;
+    const p2 = inst.pack2;
+    const list = (await this.sources[p2.source].versions(p2.projectId, {})).sort((a, b) => new Date(b.date) - new Date(a.date));
+    const cur = list.find((v) => String(v.id) === String(p2.versionId));
+    const latest = list.find((v) => v.releaseType === 'release') || list[0];
+    if (!latest || String(latest.id) === String(p2.versionId)) return null;
+    if (cur && new Date(latest.date) <= new Date(cur.date)) return null;
+    return { versionId: String(latest.id), versionName: latest.versionNumber, date: latest.date, releaseType: latest.releaseType, gameVersions: latest.gameVersions || [] };
+  }
+
+  /** The second pack's versions, newest first, for its Change version window (all of them: the review says why one can't be used). */
+  async versionList(instId) {
+    const inst = await this.instances.get(instId);
+    if (!hasSecondPack(inst)) return [];
+    const p2 = inst.pack2;
+    const list = await this.sources[p2.source].versions(p2.projectId, {});
+    return list.sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 100)
+      .map((v) => ({ id: String(v.id), versionNumber: v.versionNumber, date: v.date, releaseType: v.releaseType, gameVersions: v.gameVersions, current: String(v.id) === String(p2.versionId), otherGame: Boolean(v.gameVersions?.length) && !v.gameVersions.includes(inst.mcVersion) }));
+  }
+
+  /** Why a second-pack version can't be used here (another Minecraft version or loader type than the instance's), or null. */
+  versionBlocked(inst, next) {
+    const name = `${inst.pack2.name} ${next.version?.versionNumber || ''}`.trim();
+    if (next.mcVersion === inst.mcVersion && (next.loader?.type || 'vanilla') === (inst.loader?.type || 'vanilla')) return null;
+    return `${name} is for Minecraft ${next.mcVersion} with ${next.loader?.type || 'no loader'}, but this instance is on Minecraft ${inst.mcVersion} with ${inst.loader?.type || 'no loader'}, set by ${inst.pack.name}. The second pack can't change those: pick a version for Minecraft ${inst.mcVersion}, or wait until ${inst.pack.name} moves on.`;
+  }
+
+  /**
+   * Pure-ish (reads nothing but its arguments): what moving the second pack to `next` does to its own layer.
+   *   keep        [rel, packFile] its files the new version ships byte for byte (they stay, with the new version's pack file)
+   *   add         the new version's mods / resource packs / shaders to put in (nothing else is in their place)
+   *   remove      its files the new version no longer ships exactly (old versions, dropped mods, files you changed)
+   *   mainCovers  the main pack ships it: its copy is used, nothing is added
+   *   yoursKept   you have it (or another version of it) yourself: yours stays, nothing is added
+   *   notAdded    files the installed version ships too but that were never added here: they stay out, as before
+   *               ("Add missing files" is its own step with its own review). Only known with the installed version's list (`cur`).
+   */
+  updatePlan(entries, next, mainRec, cur = null) {
+    const mainEntries = Object.entries(entries).filter(([, e]) => layerOf(e) === 'pack');
+    const mainFiles = [...(mainRec?.files || []).filter((f) => f.type), ...mainEntries.map(([rel, e]) => ({ rel, source: e.source, projectId: e.projectId }))];
+    const mainKeys = new Set(mainFiles.map(fileKey));
+    const mainStems = new Set(mainFiles.map((f) => fileStem(f.rel)));
+    const mainRels = new Set(mainFiles.map((f) => f.rel));
+    const layer = Object.entries(entries).filter(([rel, e]) => layerOf(e) === 'pack2' && contentType(rel));
+    const layerBySha = new Map();
+    for (const [rel, e] of layer) if (e.sha1 && !layerBySha.has(sha(e.sha1))) layerBySha.set(sha(e.sha1), rel);
+    const mine = Object.entries(entries).filter(([rel, e]) => layerOf(e) === 'mine' && contentType(rel));
+    const mineBy = new Map();
+    for (const [rel, e] of mine) {
+      if (e.sha1) mineBy.set(`sha:${sha(e.sha1)}`, [rel, e]);
+      if (e.projectId != null && e.source) mineBy.set(`${e.source}:${e.projectId}`, [rel, e]);
+      mineBy.set(`stem:${fileStem(rel)}`, [rel, e]);
+    }
+    // Which files of the installed version are here in the layer: a newer version of one of those is an update; a newer version of
+    // one that was never added is not added now either.
+    const old = (cur?.files || []).filter((x) => x.type);
+    const oldKeys = new Set([...old.map(fileKey), ...old.map((o) => `stem:${fileStem(o.rel)}`)]);
+    const hereKeys = new Set();
+    for (const o of old) if (o.sha1 && layerBySha.has(sha(o.sha1))) { hereKeys.add(fileKey(o)); hereKeys.add(`stem:${fileStem(o.rel)}`); }
+    const keep = [];
+    const kept = new Set();
+    const add = [];
+    const mainCovers = [];
+    const yoursKept = [];
+    const notAdded = [];
+    for (const f of next.files.filter((x) => x.type)) {
+      const title = f.title || prettyName(f.rel);
+      const own = f.sha1 && layerBySha.get(sha(f.sha1));
+      if (own && !kept.has(own)) { kept.add(own); keep.push([own, packFileOf(f)]); continue; }
+      if (mainRels.has(f.rel) || mainKeys.has(fileKey(f)) || mainStems.has(fileStem(f.rel))) { mainCovers.push(title); continue; }
+      const other = (f.sha1 && mineBy.get(`sha:${sha(f.sha1)}`)) || mineBy.get(fileKey(f)) || mineBy.get(`stem:${fileStem(f.rel)}`);
+      if (other) { yoursKept.push({ title, yours: titleOf(other[1], other[0]) }); continue; }
+      const k = [fileKey(f), `stem:${fileStem(f.rel)}`];
+      if (cur && k.some((x) => oldKeys.has(x)) && !k.some((x) => hereKeys.has(x))) { notAdded.push(title); continue; }
+      add.push(f);
+    }
+    const remove = layer.map(([rel]) => rel).filter((rel) => !kept.has(rel));
+    return { keep, add, remove, mainCovers, yoursKept, notAdded };
+  }
+
+  /** The second pack's installed version, exactly: its record, else its zip. `missing` says why neither could be read. */
+  async currentManifest(inst) {
+    const rec = await this.packlink.storedRecord(inst, 'pack2');
+    if (rec) return { cur: rec, missing: null };
+    try {
+      return { cur: await this.packlink.manifestFor(inst.pack2), missing: null };
+    } catch (e) {
+      return { cur: null, missing: { noFile: e.code === 'PACK_BLOCKED', fileName: e.blockedPack?.fileName || null, pageUrl: e.blockedPack?.pageUrl || null, why: describeError(e), retryable: isRetryable(e) } };
+    }
+  }
+
+  /** Config files (and other non-content files) of a version, without the ones the main pack ships: the main pack's win. */
+  ownConfig(m, mainRec) {
+    const main = new Set((mainRec?.config || []).map((c) => c.rel));
+    return { ...m, config: m.config.filter((c) => !main.has(c.rel)) };
+  }
+
+  /** The review for moving the second pack to `versionId`. Writes nothing to the instance. Same shape as the main pack's review. */
+  async updatePreview(instId, versionId) {
+    const inst = await this.instances.get(instId);
+    if (!hasSecondPack(inst)) throw new Error('This instance has no second modpack.');
+    const p2 = inst.pack2;
+    if (String(versionId) === String(p2.versionId)) throw new Error(`${p2.name} ${p2.versionName || ''} is the version you have.`.replace(/ {2,}/g, ' '));
+    const [{ cur, missing }, next, mainRec] = await Promise.all([this.currentManifest(inst), this.packlink.manifestFor(p2, versionId), this.packlink.storedRecord(inst).catch(() => null)]);
+    const entries = await this.packlink.freshEntries(instId);
+    const plan = this.updatePlan(entries, next, mainRec, cur);
+    const layer = Object.entries(entries).filter(([rel, e]) => layerOf(e) === 'pack2' && contentType(rel));
+    const from = cur || { files: layer.map(([rel, e]) => ({ rel, type: contentType(rel), sha1: e.sha1, source: e.source, projectId: e.projectId, versionId: e.versionId, title: e.title })), config: [] };
+    const diff = comparePacks(from, next);
+    await this.packlink.fillTitles([...diff.added, ...diff.removed, ...diff.updated], entries);
+    const fromDate = cur?.date || cur?.version?.date || (await this.modpacks.lookupPack(p2.source, p2.projectId, p2.versionId).catch(() => null))?.version?.date || null;
+    const keptDisabled = [];
+    for (const t of Object.keys(TYPE_DIR)) {
+      for (const it of await this.instances.listContent(instId, t)) if (layerOf(it) === 'pack2' && !it.enabled) keptDisabled.push(it.title);
+    }
+    const pick = pickLoader(await this.mainLoader(inst), next.loader, { mainName: inst.pack.name, secondName: p2.name });
+    // A config file the installed version ships too that isn't here was never added (or you deleted it): it stays out.
+    const config = await this.packlink.compareConfig(instId, cur ? this.ownConfig(cur, mainRec) : null, this.ownConfig(next, mainRec));
+    return {
+      layer: 'pack2',
+      pack2: { name: p2.name, versionName: p2.versionName || null },
+      from: { versionId: p2.versionId, versionName: p2.versionName, date: fromDate, mcVersion: inst.mcVersion, loader: inst.loader },
+      to: { versionId: String(next.version.id), versionName: next.version.versionNumber, date: next.version.date, mcVersion: next.mcVersion, loader: next.loader, releaseType: next.version.releaseType },
+      older: Boolean(fromDate && next.version.date && new Date(next.version.date) < new Date(fromDate)),
+      blocked: this.versionBlocked(inst, next),
+      ...diff,
+      config: { ...config, restored: [] },
+      notAddedConfigs: config.restored.length, notAdded: plan.notAdded.sort(),
+      mainConfigs: next.config.length - this.ownConfig(next, mainRec).config.length,
+      exact: Boolean(cur), missing,
+      plan: { add: plan.add.length, remove: plan.remove.length, keep: plan.keep.length },
+      blockedFiles: plan.add.filter((f) => f.blocked).map((f) => f.title || prettyName(f.rel)),
+      mainCovers: plan.mainCovers.sort(), yoursKept: plan.yoursKept,
+      keptDisabled,
+      loader: sameLoader(pick.loader, inst.loader) ? null : { from: inst.loader, to: pick.loader, reason: pick.reason },
+      // the main pack's review fields, empty here: the second pack never removes your files
+      covered: [], keptAdditions: Object.entries(entries).filter(([rel, e]) => layerOf(e) === 'mine' && contentType(rel)).length, replacedChanged: [], second: null, relabelled: 0,
+    };
+  }
+
+  /**
+   * Moves the second pack to `versionId`. Only its own layer changes: its files the new version doesn't ship exactly go, the new
+   * ones come in (blocked CurseForge files to the manual-download flow, failed downloads to Retry), its config files are updated
+   * the way the main pack's are (yours kept where the pack didn't change them), and the newer loader build of the two packs is used.
+   * Refused for another Minecraft version or loader type. `exact` is what the review showed; `expect` its { add, remove } counts.
+   */
+  async applyVersion(instId, versionId, { exact, expect = null, report = () => {} } = {}) {
+    const inst = await this.instances.get(instId);
+    if (!hasSecondPack(inst)) throw new Error('This instance has no second modpack.');
+    const p2 = inst.pack2;
+    const { cur, missing } = await this.currentManifest(inst);
+    if (!cur && exact === true) throw new Error(`Junction can no longer read the ${p2.versionName || 'installed'} pack file of ${p2.name}, so it can't tell which config files to keep. Nothing was changed. Open the review again.`);
+    if (!cur && exact === undefined && missing && !missing.noFile && missing.retryable) throw new Error(`Couldn't read ${p2.name} ${p2.versionName || ''}: ${missing.why} Nothing was changed. Try again in a minute.`);
+    report(0.01, `Reading ${p2.name}`);
+    const next = await this.packlink.manifestFor(p2, versionId);
+    const blocked = this.versionBlocked(inst, next);
+    if (blocked) throw new Error(`${blocked} Nothing was changed.`);
+    const mainRec = await this.packlink.storedRecord(inst).catch(() => null);
+    const entries = await this.packlink.freshEntries(instId);
+    const plan = this.updatePlan(entries, next, mainRec, cur);
+    if (expect && (Number(expect.add) !== plan.add.length || Number(expect.remove) !== plan.remove.length)) {
+      throw new Error('The files changed since the review. Nothing was changed. Open it again.');
+    }
+    const cfg = await this.packlink.compareConfig(instId, cur ? this.ownConfig(cur, mainRec) : null, this.ownConfig(next, mainRec));
+    const writeCfg = [...cfg.added, ...cfg.changed, ...cfg.replaced]; // never "restored": see updatePreview
+    const zip = new AdmZip(next.archive);
+    const entryOf = new Map([...next.files, ...next.config].filter((x) => x.entry).map((x) => [x.rel, x.entry]));
+    const zipOf = (rel) => { const e = entryOf.get(rel); return e ? zip.getEntry(e)?.getData() : null; };
+
+    report(0.03, 'Backing up');
+    const backup = await this.packlink.backup(instId, { action: 'update', layer: 'pack2', packName: p2.name, from: p2.versionName, to: next.version.versionNumber, versionId: p2.versionId }, { overrides: writeCfg });
+    const gameDir = this.instances.gameDir(instId);
+    // Its files you had turned off stay off in the new version.
+    const off = new Set();
+    for (const t of Object.keys(TYPE_DIR)) {
+      for (const it of await this.instances.listContent(instId, t)) {
+        if (layerOf(it) !== 'pack2' || it.enabled) continue;
+        const e = entries[it.file] || {};
+        if (e.projectId != null && e.source) off.add(`${e.source}:${e.projectId}`);
+        off.add(`stem:${fileStem(it.file)}`);
+      }
+    }
+    report(0.05, `Removing ${p2.name} files it no longer ships`);
+    await this.content.removeFiles(instId, plan.remove);
+    const blockedFiles = plan.add.filter((f) => f.blocked);
+    const fromZip = plan.add.filter((f) => !f.blocked && f.override);
+    const downloads = plan.add.filter((f) => !f.blocked && !f.override);
+    const warnings = [];
+    const errors = await this.modpacks.downloadAll(downloads,
+      (f) => this.modpacks.fetchFirst(f.urls, safeJoin(gameDir, f.rel), { sha1: f.sha1, sha512: f.sha512, size: f.size }),
+      (done, total) => report(0.08 + 0.75 * (done / Math.max(1, total)), `Downloading ${p2.name} files ${done}/${total}`));
+    const failed = new Set(errors.map((e) => e.item));
+    const written = [];
+    for (const f of fromZip) {
+      const data = zipOf(f.rel);
+      if (!data) { warnings.push(`${prettyName(f.rel)} isn't in ${p2.name}'s file.`); continue; }
+      const dest = safeJoin(gameDir, f.rel);
+      await ensureDir(path.dirname(dest));
+      await fsp.rm(dest, { force: true });
+      await fsp.writeFile(dest, data);
+      written.push(f);
+    }
+    report(0.86, 'Updating config files');
+    for (const rel of writeCfg) {
+      const data = zipOf(rel);
+      if (!data) continue;
+      const dest = safeJoin(gameDir, rel);
+      await ensureDir(path.dirname(dest));
+      await fsp.writeFile(dest, data);
+    }
+    report(0.92, `Updating the ${p2.name} layer`);
+    const pack2 = { ...p2, versionId: String(next.version.id), versionName: next.version.versionNumber || null, mcVersion: next.mcVersion, loader: next.loader || null };
+    const done = [...downloads.filter((f) => !failed.has(f)), ...written];
+    await this.instances.withIndex(instId, async (idx) => {
+      for (const [rel, pf] of plan.keep) if (idx.files[rel]) { idx.files[rel].packFile = pf; delete idx.files[rel].packChanged; }
+      for (const f of done) idx.files[f.rel] = await this.layerEntry(idx.files[f.rel], f, safeJoin(gameDir, f.rel));
+      idx.packLabels2 = { versionId: pack2.versionId, at: Date.now() };
+    });
+    await this.modpacks.recordFailures(instId, errors.map(({ item: f, error }) => ({
+      path: f.rel, urls: f.urls, hashes: { sha1: f.sha1, sha512: f.sha512 }, size: f.size, source: f.source === 'curseforge' ? 'curseforge' : 'modrinth',
+      ...(f.source === 'curseforge' ? { cf: { projectId: f.projectId, versionId: f.versionId, title: f.title, versionName: f.versionName, icon: f.icon, type: f.type } } : {}),
+      packFile: packFileOf(f), error: describeError(error), at: Date.now(),
+    })), 'pack2');
+    let keptOff = 0;
+    for (const f of done) {
+      const keys = [`stem:${fileStem(f.rel)}`, f.projectId != null && f.source ? `${f.source}:${f.projectId}` : null].filter(Boolean);
+      if (keys.some((k) => off.has(k)) && (await exists(this.instances.contentPath(instId, f.rel, true)))) { await this.content.setEnabled(instId, f.rel, false); keptOff++; }
+    }
+    await this.instances.update(instId, { pack2 });
+    await this.packlink.saveRecord(instId, pack2, next, 'pack2');
+    // The newer loader build of the two packs (same Minecraft version and loader type).
+    const pick = pickLoader(await this.mainLoader(inst), pack2.loader, { mainName: inst.pack.name, secondName: p2.name });
+    const loaderChanged = !sameLoader(pick.loader, inst.loader);
+    if (loaderChanged) await this.instances.update(instId, { loader: pick.loader });
+    const blockedOut = await this.blockedItems(gameDir, blockedFiles, warnings);
+    report(1, blockedFiles.length ? `${blockedFiles.length} files need a manual download` : 'Done');
+    return {
+      backup, added: done.map((f) => f.rel), removed: plan.remove, kept: plan.keep.length, configs: writeCfg.length, keptOff,
+      loader: loaderChanged ? pick.loader : null, warnings, failed: await this.modpacks.failedDownloads(instId), blocked: blockedOut,
+    };
+  }
+
+  /**
+   * The second pack's picture (a web address), for its row on the Settings tab. Stored with the pack since v0.2.8; for a pack linked
+   * before that: another instance that follows the same pack has it, else one project lookup finds it. Kept once found.
+   */
+  async icon(instId) {
+    const inst = await this.instances.get(instId);
+    if (!hasSecondPack(inst)) return null;
+    const p2 = inst.pack2;
+    if (webIcon(p2.icon)) return p2.icon;
+    let found = null;
+    for (const o of await this.instances.list()) {
+      if (o.id !== inst.id && isLinkedPack(o) && sameRef(o.pack, p2)) { found = webIcon(o.pack.icon) || webIcon(o.icon); if (found) break; }
+    }
+    if (!found) {
+      const p = p2.source === 'modrinth' ? await this.sources.modrinth.project(p2.projectId) : await this.sources.curseforge.project(p2.projectId);
+      found = webIcon(p?.icon);
+    }
+    if (found) {
+      const now = await this.instances.get(instId);
+      if (now.pack2 && sameRef(now.pack2, p2)) await this.instances.update(instId, { pack2: { ...now.pack2, icon: found } });
+    }
+    return found;
   }
 
   // ---- unlinking -------------------------------------------------------------------------------

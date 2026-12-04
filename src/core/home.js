@@ -22,23 +22,26 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /**
  * The one-line summary for Home's update bar, from the list state() builds.
  *   "5 instances have 48 updates · Prominence II 4.2.0 available"
- * Mod updates are counted per instance; a modpack update is named (or counted when there are many).
+ * Mod updates are counted per instance; a modpack update is named by its pack (or counted when there are many). An instance with
+ * two linked packs counts each pack's update on its own.
  */
 function summarizeUpdates(updates) {
   const withMods = updates.filter((u) => u.count > 0);
-  const packs = updates.filter((u) => u.pack);
+  // Each linked pack on its own: an instance with two packs can have an update for either, or both.
+  const packs = updates.flatMap((u) => [u.pack, u.pack2].filter(Boolean).map((p) => ({ ...p, name: p.name || u.name })));
   const mods = withMods.reduce((n, u) => n + u.count, 0);
   const parts = [];
   if (withMods.length) parts.push(`${plural(withMods.length, 'instance')} ${withMods.length === 1 ? 'has' : 'have'} ${plural(mods, 'update')}`);
-  if (packs.length === 1) parts.push(`${packs[0].name} ${packs[0].pack.versionName} available`);
+  if (packs.length === 1) parts.push(`${packs[0].name} ${packs[0].versionName} available`);
   else if (packs.length > 1) parts.push(`${plural(packs.length, 'modpack update')} available`);
   return { instances: updates.length, mods, packs: packs.length, text: parts.join(' · ') };
 }
 
 class Home {
-  constructor(ctx, instances, content, sources, packs = null) {
+  constructor(ctx, instances, content, sources, packs = null, second = null) {
     this.ctx = ctx;
     this.packs = packs; // PackLink: new versions of linked modpacks
+    this.second = second; // SecondPack: new versions of a second linked modpack
     this.instances = instances;
     this.content = content;
     this.sources = sources;
@@ -57,15 +60,20 @@ class Home {
     const cache = await this.read();
     const byId = new Map(list.map((i) => [i.id, i]));
     const packs = cache.updates.packs || {};
-    const ids = new Set([...Object.keys(cache.updates.byInstance), ...Object.keys(packs)]);
+    const packs2 = cache.updates.packs2 || {};
+    const ids = new Set([...Object.keys(cache.updates.byInstance), ...Object.keys(packs), ...Object.keys(packs2)]);
+    // Each pack's update names its pack, so a two-pack instance never mixes them up; one for a pack since changed or unlinked is dropped.
+    const packUpdate = (u, p) => (u && p && String(u.projectId ?? p.projectId) === String(p.projectId) && String(u.versionId) !== String(p.versionId)
+      ? { versionId: u.versionId, versionName: u.versionName, name: p.name || null, layer: u.layer } : null);
     const updates = [...ids]
-      .filter((id) => byId.has(id) && ((cache.updates.byInstance[id] || 0) > 0 || packs[id]))
+      .filter((id) => byId.has(id))
       .map((id) => ({
         instanceId: id, name: byId.get(id).name, count: cache.updates.byInstance[id] || 0, icon: byId.get(id).icon || null, iconVersion: byId.get(id).iconVersion || 0,
-        pack: packs[id] && String(packs[id].versionId) !== String(byId.get(id).pack?.versionId) ? packs[id] : null,
+        pack: packUpdate(packs[id] && { ...packs[id], layer: 'pack' }, byId.get(id).pack),
+        pack2: byId.get(id).pack ? packUpdate(packs2[id] && { ...packs2[id], layer: 'pack2' }, byId.get(id).pack2) : null,
       }))
-      .filter((u) => u.count > 0 || u.pack)
-      .sort((a, b) => Boolean(b.pack) - Boolean(a.pack) || b.count - a.count || a.name.localeCompare(b.name));
+      .filter((u) => u.count > 0 || u.pack || u.pack2)
+      .sort((a, b) => Boolean(b.pack || b.pack2) - Boolean(a.pack || a.pack2) || b.count - a.count || a.name.localeCompare(b.name));
     return {
       recent: orderInstances(list),
       empty: list.length === 0,
@@ -90,6 +98,15 @@ class Home {
     const cache = await this.read();
     cache.updates.packs = cache.updates.packs || {};
     if (update) cache.updates.packs[instanceId] = { versionId: update.versionId, versionName: update.versionName }; else delete cache.updates.packs[instanceId];
+    await writeJson(this.file, cache);
+  }
+
+  /** The same for the second linked modpack (kept apart, with its project, so it is never shown as the main pack's). */
+  async recordPack2(instanceId, update, projectId = null) {
+    const cache = await this.read();
+    cache.updates.packs2 = cache.updates.packs2 || {};
+    if (update) cache.updates.packs2[instanceId] = { versionId: update.versionId, versionName: update.versionName, projectId: projectId != null ? String(projectId) : undefined };
+    else delete cache.updates.packs2[instanceId];
     await writeJson(this.file, cache);
   }
 
@@ -120,6 +137,7 @@ class Home {
       await this.ctx.tasks.run('Checking instances for updates', async () => {
         const byInstance = {};
         const packs = {};
+        const packs2 = {};
         let failures = 0;
         const list = await this.instances.list();
         for (const inst of list) {
@@ -127,6 +145,9 @@ class Home {
             // Old installs get their pack labels first, so the pack's own mods aren't counted as updates.
             try { if (await this.packs.needsLabels(inst.id)) await this.packs.label(inst.id); } catch { /* counted as before */ }
             try { const u = await this.packs.checkUpdate(inst.id); if (u) packs[inst.id] = { versionId: u.versionId, versionName: u.versionName }; } catch { /* the mod check below decides about failures */ }
+          }
+          if (this.second && inst.pack2) {
+            try { const u = await this.second.checkUpdate(inst.id); if (u) packs2[inst.id] = { versionId: u.versionId, versionName: u.versionName, projectId: String(inst.pack2.projectId) }; } catch { /* same */ }
           }
           try {
             const ups = await this.content.checkUpdates(inst.id);
@@ -136,7 +157,7 @@ class Home {
           } catch { failures++; }
         }
         // If every site failed, keep the old numbers and try again next time instead of claiming "all up to date".
-        if (!list.length || failures < list.length) cache.updates = { checkedAt: Date.now(), byInstance, packs };
+        if (!list.length || failures < list.length) cache.updates = { checkedAt: Date.now(), byInstance, packs, packs2 };
       }, { kind: 'other' });
     }
     await writeJson(this.file, cache);
