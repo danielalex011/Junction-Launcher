@@ -9,6 +9,51 @@ function typeNoun(type, n) {
   return n === 1 ? one : `${one}s`;
 }
 
+/** One site's project as projectDialog takes it; `others` become its Modrinth/CurseForge switch. */
+function modPageHit(match, others, fallback) {
+  return { source: match.source, id: match.id, slug: match.slug, title: match.title || fallback.title, icon: match.icon || fallback.icon, url: match.url, type: match.type || fallback.type, alsoOn: others.map((o) => ({ source: o.source, id: o.id, slug: o.slug, url: o.url })) };
+}
+
+/**
+ * Clicking a mod in the Content list: its project page inside Junction. A file with a known project opens at once;
+ * an unknown one is looked up by hash first ("Finding this mod…"). onChanged re-lists after a lookup saved something.
+ */
+async function openModPage(inst, it, type, onChanged = null) {
+  const fallback = { title: it.title, icon: it.icon, type };
+  const show = (match, all) => projectDialog(modPageHit(match, all.filter((m) => m !== match), fallback), { instance: inst, onInstalled: onChanged });
+  const choose = (body, all) => body.replaceChildren(
+    h('p', { style: { margin: '0 0 14px', lineHeight: 1.5 } }, `${it.title} is on both Modrinth and CurseForge. Open on Modrinth or CurseForge?`),
+    h('div', { class: 'row' }, all.map((m) => h('button', { class: `btn ${m.source === 'modrinth' ? 'primary' : ''}`, type: 'button', onclick: () => { dlg.close(); show(m, all); } }, SRC[m.source]))));
+  let dlg = null;
+  // Known already: the pageAlts from an earlier lookup (both sites → ask again, no network), else the recorded project.
+  const known = it.pageAlts?.length ? it.pageAlts
+    : (it.source === 'modrinth' || it.source === 'curseforge') && it.projectId != null ? [{ source: it.source, id: it.projectId, title: it.title, icon: it.icon, url: it.url, type }] : null;
+  if (known?.length === 1) return show(known[0], known);
+  dlg = modal({ title: it.title, body: h('div') });
+  if (known) return choose(dlg.body, known);
+  dlg.body.replaceChildren(loading('Finding this mod…'));
+  let r;
+  try {
+    r = await call('content:findPage', inst.id, it.file);
+  } catch (e) {
+    dlg.body.replaceChildren(h('div', { class: 'notice warn' }, icon('alert'), e.message));
+    return;
+  }
+  if (r.status !== 'none' && onChanged) onChanged();
+  if (r.matches.length === 1) { dlg.close(); show(r.matches[0], r.matches); return; }
+  if (r.matches.length > 1) { choose(dlg.body, r.matches); return; }
+  const missed = r.unchecked.filter((s) => s !== 'CurseForge' || r.cfReady);
+  const checked = ['Modrinth', ...(r.cfReady ? ['CurseForge'] : [])].filter((s) => !missed.includes(s));
+  dlg.body.replaceChildren(
+    h('p', { style: { margin: '0 0 8px', lineHeight: 1.5 } }, checked.length
+      ? `Junction couldn't find this file on ${checked.join(' or ')}. It may come from another website, or it was changed after it was downloaded.`
+      : "Junction couldn't look this file up right now. Check your internet connection and try again."),
+    missed.length ? h('p', { class: 'hint', style: { margin: '0 0 8px' } }, `${missed.join(' and ')} couldn't be reached, so ${missed.length > 1 ? "they weren't" : "it wasn't"} checked. Try again later.`) : null,
+    !r.cfReady ? h('p', { class: 'hint', style: { margin: '0 0 8px' } }, "CurseForge wasn't checked: it needs an API key (Settings → CurseForge).") : null,
+    h('div', { class: 'row', style: { marginTop: '14px' } },
+      h('button', { class: 'btn primary', type: 'button', onclick: () => { dlg.close(); go('browse', { type: r.type, query: r.name, instanceId: inst.id }); } }, icon('search', 14), `Search Browse for '${r.name}'`)));
+}
+
 async function renderContentTab(inst, type, root, token) {
   root.replaceChildren(loading());
   let items = await call('content:list', inst.id, type);
@@ -28,6 +73,11 @@ async function renderContentTab(inst, type, root, token) {
   const updateBtn = h('button', { class: 'btn', type: 'button' }, icon('refresh'), 'Check for updates');
   const updateAllBtn = h('button', { class: 'btn primary', type: 'button', style: { display: 'none' } }, icon('arrowUp'), 'Update all');
   const notices = h('div');
+  const relist = async () => { items = await call('content:list', inst.id, type); renderList(); };
+  const pageOf = (it) => openModPage(inst, it, type, relist);
+  // The name and the icon open the mod's page; the checkbox, switch and ⋯ keep their own jobs.
+  const pageLink = (it, el) => h('span', { class: 'mod-link', role: 'button', tabindex: 0, title: `Open ${it.title}'s page`, onclick: () => pageOf(it), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pageOf(it); } } }, el);
+  const pageItem = (it) => ({ label: 'Open mod page', icon: 'info', onClick: () => pageOf(it) });
   // A linked modpack: the pack's files are the bottom layer (locked), your additions sit on top.
   const linked = Boolean(inst.linked);
   const packName = inst.pack?.name || 'the modpack';
@@ -261,9 +311,9 @@ async function renderContentTab(inst, type, root, token) {
         }), h('span'));
       const row = h('div', { class: `item ${it.enabled ? '' : 'disabled'}` },
         box,
-        avatar({ icon: it.icon, title: it.title }, 'sm'),
+        pageLink(it, avatar({ icon: it.icon, title: it.title }, 'sm')),
         h('div', { class: 'i-main', style: { minWidth: 0 } },
-          h('div', { class: 'i-title ellipsis', title: it.title }, it.title,
+          h('div', { class: 'i-title ellipsis', title: it.title }, pageLink(it, it.title),
             it.clientOnly ? h('span', { class: 'badge client plain', style: { marginLeft: '8px' }, title: "Client-only: it's not needed on a server" }, 'Client') : null,
             it.duplicateOf ? h('span', { class: 'badge warn plain', style: { marginLeft: '8px' } }, 'Duplicate') : null,
             removedBadge(it),
@@ -275,6 +325,7 @@ async function renderContentTab(inst, type, root, token) {
         h('div', { class: 'i-actions' },
           up ? h('button', { class: 'btn sm primary', type: 'button', title: `Update to ${up.next}`, onclick: () => reviewUpdates([up]) }, icon('arrowUp', 14)) : null,
           h('button', { class: 'btn ghost icon', type: 'button', title: 'More', onclick: (e) => popupMenu(e.currentTarget, [
+            pageItem(it),
             { label: it.pinned ? 'Unpin version' : 'Pin this version (skip updates)', icon: 'pin', onClick: async () => { await call('content:pin', inst.id, it.file, !it.pinned); it.pinned = !it.pinned; renderList(); } },
             ...(it.url ? [{ label: `Open on ${SRC[it.source]}`, icon: 'external', onClick: () => call('shell:open', it.url) }] : []),
             ...(it.projectId && it.source !== 'local' ? [{ label: 'Change version…', icon: 'refresh', onClick: () => projectDialog({ source: it.source, id: it.projectId, title: it.title, icon: it.icon, type }, { instance: inst, tab: 'versions', onInstalled: () => renderContentTab(inst, type, root, renderToken) }) }] : []),
@@ -306,6 +357,7 @@ async function renderContentTab(inst, type, root, token) {
     h('div', { class: 'c-switch' }, 'Enabled'),
     h('div'));
   const lockMenu = (anchorEl, it) => popupMenu(anchorEl, [
+    pageItem(it),
     ...(it.packChanged ? [{ label: 'Restore pack version', icon: 'refresh', onClick: () => act(async () => {
       const r = await callPack('pack:restoreFile', inst.id, it.file);
       if (r.cancelled) return;
@@ -348,9 +400,9 @@ async function renderContentTab(inst, type, root, token) {
     const row = h('div', { class: `item ${it.enabled ? '' : 'disabled'} ${it.fromPack ? 'from-pack' : 'mine'}` },
       box,
       marker,
-      avatar({ icon: it.icon, title: it.title }, 'sm'),
+      pageLink(it, avatar({ icon: it.icon, title: it.title }, 'sm')),
       h('div', { class: 'i-main', style: { minWidth: 0 } },
-        h('div', { class: 'i-title ellipsis', title: it.title }, it.title,
+        h('div', { class: 'i-title ellipsis', title: it.title }, pageLink(it, it.title),
           it.packChanged ? h('span', { class: 'badge warn plain', style: { marginLeft: '8px' }, title: "This isn't the file the pack ships. Restore it from the lock menu." }, 'Changed') : null,
           it.duplicateOf ? h('span', { class: 'badge warn plain', style: { marginLeft: '8px' } }, 'Duplicate') : null,
           removedBadge(it),
@@ -371,6 +423,7 @@ async function renderContentTab(inst, type, root, token) {
     return row;
   };
   const rowMenu = (anchorEl, it) => popupMenu(anchorEl, [
+    pageItem(it),
     { label: it.pinned ? 'Unpin version' : 'Pin this version (skip updates)', icon: 'pin', onClick: async () => { await call('content:pin', inst.id, it.file, !it.pinned); it.pinned = !it.pinned; renderList(); } },
     ...(it.url ? [{ label: `Open on ${SRC[it.source]}`, icon: 'external', onClick: () => call('shell:open', it.url) }] : []),
     ...(it.projectId && it.source !== 'local' && it.source !== 'pack' ? [{ label: 'Change version…', icon: 'refresh', onClick: () => projectDialog({ source: it.source, id: it.projectId, title: it.title, icon: it.icon, type }, { instance: inst, tab: 'versions', onInstalled: () => renderContentTab(inst, type, root, renderToken) }) }] : []),

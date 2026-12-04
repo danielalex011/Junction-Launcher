@@ -484,6 +484,108 @@ class ContentManager {
     return { identified: Object.keys(found).length, total: targets.length };
   }
 
+  /**
+   * Where one file's mod page is, for clicking a mod in the Content list.
+   * A file with a known Modrinth/CurseForge project answers at once. Otherwise the file is looked up by hash
+   * (Modrinth: SHA-1, CurseForge: fingerprint, double-checked against the SHA-1 CurseForge lists), together with the
+   * instance's other unlooked-up files, so a big list costs one request per site instead of one per file.
+   * What is found is saved: unknown files get their source (so updates work), and `lookup` remembers both sites'
+   * answers for the next click. `fromPack` is never touched, so a file stays in the layer it was in.
+   * -> { status: 'known'|'found'|'both'|'none', matches: [{ source, id, slug, title, icon, url, type }], name, type, unchecked: [site names], cfReady }
+   */
+  async findPage(instId, rel) {
+    const type = DIR_TYPE[String(rel).split('/')[0]];
+    if (!type) throw new Error("That file isn't a mod, resource pack or shader.");
+    for (const t of Object.keys(TYPE_DIR)) await this.instances.listContent(instId, t); // fresh hashes for every file in the batch
+    let idx = await this.instances.readIndex(instId);
+    const e0 = idx.files[rel];
+    if (!e0) throw new Error('That file is no longer in this instance.');
+    const fresh = (e) => e.lookup && e.sha1 && e.lookup.sha1 === e.sha1 && e.lookup.modrinth !== undefined && (e.lookup.curseforge !== undefined || !this.sources.curseforge.configured());
+    const known = (e) => (e.source === 'modrinth' || e.source === 'curseforge') && e.projectId != null;
+    if (!fresh(e0) && !known(e0) && e0.sha1) {
+      // Every unknown, not yet looked-up file of the instance goes along (at most 300), with the clicked one first.
+      const others = Object.entries(idx.files).filter(([r, e]) => r !== rel && DIR_TYPE[r.split('/')[0]] && e.sha1 && !known(e) && !fresh(e)).map(([r]) => r);
+      await this.lookupPages(instId, [rel, ...others].slice(0, 300));
+      idx = await this.instances.readIndex(instId);
+    }
+    const e = idx.files[rel] || e0;
+    const name = e.meta?.name || baseTitle(rel, e);
+    const out = (status, matches, unchecked = []) => ({ status, matches, name, type, unchecked, cfReady: this.sources.curseforge.configured() });
+    if (fresh(e) && (e.lookup.modrinth || e.lookup.curseforge)) {
+      const matches = [e.lookup.modrinth, e.lookup.curseforge].filter(Boolean);
+      return out(matches.length > 1 ? 'both' : known(e0) ? 'known' : 'found', matches);
+    }
+    if (known(e)) {
+      return out(known(e0) ? 'known' : 'found', [{ source: e.source, id: e.projectId, slug: e.slug || null, title: e.title || name, icon: e.icon || null, url: e.projectUrl || null, type }]);
+    }
+    const unchecked = [];
+    if (e.lookup?.sha1 !== e.sha1 || e.lookup?.modrinth === undefined) unchecked.push('Modrinth');
+    if (e.lookup?.sha1 !== e.sha1 || e.lookup?.curseforge === undefined) unchecked.push('CurseForge');
+    return out('none', [], unchecked);
+  }
+
+  /**
+   * Looks files up on both sites in one batch per site and saves the answers in content.json (see findPage).
+   * A site that can't be reached (or CurseForge without a key) is left out of `lookup`, so it is asked again next time.
+   */
+  async lookupPages(instId, rels) {
+    const idx = await this.instances.readIndex(instId);
+    const targets = rels.map((rel) => [rel, idx.files[rel]]).filter(([, e]) => e?.sha1);
+    if (!targets.length) return {};
+    const res = Object.fromEntries(targets.map(([rel, e]) => [rel, { sha1: e.sha1 }]));
+    const typeOf = (rel) => DIR_TYPE[rel.split('/')[0]];
+    try {
+      const bySha = await this.sources.modrinth.versionsByHash(targets.map(([, e]) => e.sha1));
+      const projects = new Map((await this.sources.modrinth.projects([...new Set(Object.values(bySha).map((v) => v.projectId))])).map((p) => [p.id, p]));
+      for (const [rel, e] of targets) {
+        const v = bySha[e.sha1];
+        const p = v && projects.get(v.projectId);
+        res[rel].modrinth = v ? { source: 'modrinth', id: v.projectId, slug: p?.slug || null, title: p?.title || null, icon: p?.icon || null, url: p?.url || null, type: p?.type || typeOf(rel) } : null;
+        if (v) res[rel].mrVersion = { v, p };
+      }
+    } catch { /* not reachable: Modrinth stays unchecked */ }
+    if (this.sources.curseforge.configured()) {
+      try {
+        const fps = {};
+        await pool(targets, 8, async ([rel]) => {
+          const full = this.instances.contentPath(instId, rel);
+          const p = (await exists(full)) ? full : `${full}.disabled`;
+          try { fps[rel] = await curseFingerprintFile(p); } catch { /* unreadable: no fingerprint */ }
+        });
+        const matches = await this.sources.curseforge.byFingerprint([...new Set(Object.values(fps))]);
+        const mods = new Map((await this.sources.curseforge.mods([...new Set(Object.values(matches).map((m) => m.projectId))])).map((m) => [String(m.id), m]));
+        for (const [rel, e] of targets) {
+          if (fps[rel] == null) continue;
+          let m = matches[fps[rel]];
+          // The fingerprint is only 32 bits: when CurseForge lists a SHA-1 it has to be this very file.
+          const cfSha = m?.version.files?.[0]?.sha1;
+          if (m && cfSha && String(cfSha).toLowerCase() !== String(e.sha1).toLowerCase()) m = null;
+          const p = m && mods.get(String(m.projectId));
+          res[rel].curseforge = m ? { source: 'curseforge', id: m.projectId, slug: p?.slug || null, title: p?.title || null, icon: p?.icon || null, url: p?.url || null, type: p?.type || typeOf(rel) } : null;
+          if (m) res[rel].cfVersion = { m, p };
+        }
+      } catch { /* not reachable: CurseForge stays unchecked */ }
+    }
+    await this.instances.withIndex(instId, (fresh) => {
+      for (const [rel, r] of Object.entries(res)) {
+        const e = fresh.files[rel];
+        if (!e || e.sha1 !== r.sha1) continue; // the file changed meanwhile
+        e.lookup = { sha1: r.sha1, ...(r.modrinth !== undefined ? { modrinth: r.modrinth } : {}), ...(r.curseforge !== undefined ? { curseforge: r.curseforge } : {}), at: Date.now() };
+        if (e.source === 'modrinth' || e.source === 'curseforge') continue;
+        // Unknown until now: record the project so updates can use it (Modrinth first, like identify()).
+        if (r.mrVersion) {
+          const { v, p } = r.mrVersion;
+          const f = v.files.find((x) => x.sha1 === e.sha1) || pickFile(v);
+          Object.assign(e, { source: 'modrinth', projectId: v.projectId, versionId: v.id, versionName: v.versionNumber, title: p?.title || e.title, icon: p?.icon || e.icon, projectUrl: p?.url, slug: p?.slug, fileUrl: f?.url, sides: sidesOf(p) });
+        } else if (r.cfVersion) {
+          const { m, p } = r.cfVersion;
+          Object.assign(e, { source: 'curseforge', projectId: m.projectId, versionId: m.version.id, versionName: m.version.versionNumber, title: p?.title || e.title, icon: p?.icon || e.icon, projectUrl: p?.url, slug: p?.slug, fileUrl: m.version.files[0]?.url || null });
+        }
+      }
+    });
+    return res;
+  }
+
   /** Finds newer compatible versions for everything that came from Modrinth or CurseForge. */
   async checkUpdates(instId) {
     const inst = await this.instances.get(instId);

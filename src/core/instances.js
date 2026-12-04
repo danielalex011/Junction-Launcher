@@ -252,6 +252,8 @@ class Instances {
         fromPack: Boolean(entry.fromPack),
         packChanged: Boolean(entry.fromPack && entry.packChanged),
         sides: entry.sides || null,
+        // What a hash lookup found for this very file (both sites, when it's on both), for the mod page.
+        pageAlts: entry.lookup && entry.sha1 && entry.lookup.sha1 === entry.sha1 && (entry.lookup.modrinth || entry.lookup.curseforge) ? [entry.lookup.modrinth, entry.lookup.curseforge].filter(Boolean) : null,
         side: sideOf(entry),
         clientOnly: type === 'mod' && isClientOnly({ environment: entry.meta?.environment, sides: entry.sides }),
       });

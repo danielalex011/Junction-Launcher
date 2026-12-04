@@ -397,6 +397,7 @@ function registerIpc() {
     return ctx.tasks.run('Adding files', () => content.addLocalFiles(p.id, p.paths, p.type), { instanceId: p.id });
   });
   handle('content:removed', async (id) => content.removedFiles(id));
+  handle('content:findPage', async (id, rel) => content.findPage(id, relList([rel])[0]));
   handle('content:identify', async (id, rels) => ctx.tasks.run('Identifying files', (t) => content.identify(id, Array.isArray(rels) ? relList(rels) : null, t.update), { instanceId: id }));
   handle('content:checkUpdates', async (id) => {
     const r = await ctx.tasks.run('Checking for updates', () => content.checkUpdates(id), { instanceId: id });

@@ -314,6 +314,11 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .item:hover { background: var(--panel-2); }
 .item.disabled .i-main, .item.disabled .avatar { opacity: .45; }
 .item .i-title { font-weight: 600; }
+.item .mod-link { cursor: pointer; border-radius: 6px; }
+.item .mod-link:has(> .avatar) { display: inline-flex; width: max-content; }
+.item .mod-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+.item .mod-link:hover > .avatar { filter: brightness(1.12); }
+.item .mod-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .item .i-file { color: var(--faint); font-size: 12px; }
 .item .i-ver { color: var(--muted); font-size: 12px; }
 .item .i-actions { display: flex; gap: 2px; justify-content: flex-end; }
