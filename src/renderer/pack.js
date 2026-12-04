@@ -45,6 +45,7 @@ async function renderPackInstance(inst, params, token) {
     body.replaceChildren(loading('Sorting pack content from your additions…'));
     try {
       const r = await call('pack:label', id);
+      if (r?.repaired) toast(`${r.repaired === 1 ? `${r.repairedTitles[0]} was` : `${r.repaired} pack files were`} listed as added by you. ${r.repaired === 1 ? "It's" : "They're"} back with the pack now.`, 'info', 7000);
       if (!r?.skipped && r?.changed) toast(r.changed === 1 ? `1 pack file is different from the pack's version. It's marked "Changed".` : `${r.changed} pack files are different from the pack's version. They're marked "Changed".`, 'info', 7000);
     } catch (e) { toast(`Couldn't read ${inst.pack.name}'s file list: ${e.message}`, 'warn', 8000); }
     if (stale(token)) return;
@@ -197,7 +198,7 @@ async function switchVersionDialog(inst) {
   try {
     const list = await call('pack:versions', inst.id);
     const draw = () => box.replaceChildren(...list.map((v) => h('div', {
-      class: `item pick-row ${chosen?.id === v.id ? 'selected' : ''}`, onclick: () => { if (v.current) return; chosen = v; goBtn.disabled = false; draw(); },
+      class: `item pick-row ${chosen?.id === v.id ? 'selected' : ''}`, onclick: () => { if (v.current) return; chosen = { ...v, older: new Date(v.date) < new Date(list.find((x) => x.current)?.date || 0) }; goBtn.disabled = false; draw(); },
       title: v.current ? 'This is the version you have' : null,
     }, h('input', { type: 'radio', name: 'pv', checked: chosen?.id === v.id, disabled: v.current }), releaseBadge(v.releaseType),
     h('div', { style: { minWidth: 0 } },
@@ -215,6 +216,13 @@ function additionsLine(kept, covered) {
 }
 
 // ---------------------------------------------------------------- review window (update / switch)
+/** The words of the review window: going back to an older pack version is not an update (its "Undo update" wording stays). */
+function packReviewWords(older) {
+  return older
+    ? { go: 'Go back', moved: 'Downgraded', movedCount: 'downgraded', fallback: 'that version', gameChange: "Worlds saved in a newer Minecraft version may not open, or may break, in an older one." }
+    : { go: 'Update', moved: 'Updated', movedCount: 'updated', fallback: 'the new version', gameChange: "Worlds opened in a newer version can't safely go back." };
+}
+
 async function packReviewDialog(inst, target) {
   const body = h('div', { class: 'pack-review' }, loading('Reading both versions of the modpack…'));
   let goBtn;
@@ -223,22 +231,27 @@ async function packReviewDialog(inst, target) {
   let exact; // whether the review on screen compares with the installed version's own file list
   let panel = null; // asking for a pack zip that only the CurseForge website gives out
   let closed = false;
+  let relabelled = 0; // the review put files back on the right side: the Content list behind it is out of date
+  let applied = false;
+  // Back to an older version reads "Go back", only a newer one is an "Update".
+  const goWord = (older) => packReviewWords(older).go;
   const m = modal({
-    title: `Update ${inst.pack.name}`,
+    title: target.older ? `Go back to ${target.versionNumber}` : `Update ${inst.pack.name}`,
     body: [body],
     actions: [
       { label: 'Cancel', class: 'ghost' },
-      { label: 'Update', class: 'primary', icon: 'arrowUp', disabled: true, onClick: async () => {
+      { label: goWord(target.older), class: 'primary', icon: target.older ? 'undo' : 'arrowUp', disabled: true, onClick: async () => {
         const r = await callPack('pack:apply', inst.id, target.id, { action: 'update', exact, removeCovered: dupes.filter((d) => d.on).map((d) => d.rel), keepCovered: dupes.filter((d) => !d.on).map((d) => d.rel) });
         if (r.cancelled) return true; // low disk space and the user chose Cancel: keep the window open
+        applied = true;
         await handleInstallResult({ ...r, installed: [] }, inst.id);
         if (r.removedCovered?.length) toast(`Removed your own copy of ${r.removedCovered.slice(0, 3).join(', ')}${r.removedCovered.length > 3 ? ` and ${r.removedCovered.length - 3} more` : ''}: the pack includes ${r.removedCovered.length === 1 ? 'it' : 'them'} now.`, 'info', 9000);
         if (r.keptDuplicates?.length) toast(`Kept your own copy of ${r.keptDuplicates.slice(0, 3).join(', ')}${r.keptDuplicates.length > 3 ? ` and ${r.keptDuplicates.length - 3} more` : ''}: ${r.keptDuplicates.length === 1 ? 'it is' : 'they are'} in the pack too now.`, 'info', 9000);
-        toast(`${inst.pack.name} is on ${target.versionNumber || 'the new version'}. Use "Undo update" if something breaks.`, 'good', 8000);
+        toast(`${inst.pack.name} is on ${target.versionNumber || packReviewWords(target.older).fallback}. Use "Undo update" if something breaks.`, 'good', 8000);
         go('instance', { id: inst.id });
       } },
     ],
-    onClose: () => { closed = true; panel?.stop(); },
+    onClose: () => { closed = true; panel?.stop(); if (relabelled && !applied && state.view === 'instance' && state.params?.id === inst.id) go('instance', state.params); },
   });
   m.el.style.width = 'min(880px, 100%)';
   goBtn = m.el.querySelectorAll('.m-foot .btn')[1];
@@ -250,15 +263,18 @@ async function packReviewDialog(inst, target) {
     if (p.blockedPack) {
       // Update stays off until the zip is here; then the normal review replaces this.
       goBtn.disabled = true;
-      m.el.querySelector('.m-head h2').textContent = `Update ${inst.pack.name} to ${p.blockedPack.versionName}`;
+      m.el.querySelector('.m-head h2').textContent = `${goWord(target.older)} ${target.older ? 'to' : `${inst.pack.name} to`} ${p.blockedPack.versionName}`;
       panel = blockedPackPanel(p.blockedPack, () => { body.replaceChildren(loading('Found it. Reading both versions of the modpack…')); load(); });
       body.replaceChildren(panel.el);
       return;
     }
     exact = p.exact;
-    const older = new Date(p.to.date) < new Date(p.from.date || 0);
-    m.el.querySelector('.m-head h2').textContent = `${older ? 'Switch' : 'Update'} ${inst.pack.name} to ${p.to.versionName}`;
-    goBtn.replaceChildren(icon('arrowUp'), `${older ? 'Switch' : 'Update'} to ${p.to.versionName}`);
+    relabelled = p.relabelled || 0;
+    const older = p.older;
+    const words = packReviewWords(older);
+    target = { ...target, older }; // the toast after Go back / Update uses it
+    m.el.querySelector('.m-head h2').textContent = older ? `Go back to ${p.to.versionName}` : `Update ${inst.pack.name} to ${p.to.versionName}`;
+    goBtn.replaceChildren(icon(older ? 'undo' : 'arrowUp'), `${goWord(older)} to ${p.to.versionName}`);
     goBtn.disabled = running;
 
     const modRow = (r, kind) => h('div', { class: `item rv-row ${kind}` },
@@ -306,12 +322,12 @@ async function packReviewDialog(inst, target) {
       using,
       h('div', { class: 'rv-head' },
         h('span', { class: 'vpill' }, p.from.versionName || '?'), icon('arrowLeft', 14), h('span', { class: `vpill ${older ? '' : 'new'}` }, p.to.versionName), releaseBadge(p.to.releaseType),
-        h('span', { class: 'muted small' }, `${p.updated.length} updated · ${p.added.length} added · ${p.removed.length} removed · ${p.unchanged} unchanged`)),
+        h('span', { class: 'muted small' }, `${p.updated.length} ${words.movedCount} · ${p.added.length} added · ${p.removed.length} removed · ${p.unchanged} unchanged`)),
       gameChange ? h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'),
-        `This version moves to Minecraft ${p.to.mcVersion} with ${LOADER[p.to.loader?.type] || p.to.loader?.type} ${p.to.loader?.version || ''} (you have ${p.from.mcVersion}, ${loaderLabel(inst)}). Make a copy of your worlds first: worlds opened in a newer version can't safely go back.`) : null,
+        `This version moves to Minecraft ${p.to.mcVersion} with ${LOADER[p.to.loader?.type] || p.to.loader?.type} ${p.to.loader?.version || ''} (you have ${p.from.mcVersion}, ${loaderLabel(inst)}). Make a copy of your worlds first. ${words.gameChange}`) : null,
       inexact,
       mineNote,
-      group('Updated', 'upd', p.updated, (r) => modRow(r, 'upd')),
+      group(words.moved, 'upd', p.updated, (r) => modRow(r, 'upd')),
       group('Added by the pack', 'add', p.added, (r) => modRow(r, 'add')),
       group('Removed by the pack', 'del', p.removed, (r) => modRow(r, 'del')),
       dupeGroup,

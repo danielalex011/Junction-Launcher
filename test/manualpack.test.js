@@ -242,6 +242,7 @@ test("without the installed version's zip nothing can be known unchanged: the re
   await give(902);
   assert.deepEqual((await packs.preview(id, 901)).config.kept, ['config/steady.toml'], 'with the zip back the comparison is exact');
   fs.rmSync(zip902);
+  fs.rmSync(packs.recordFile(id)); // reading the zip kept a record too: without it as well, nothing is left to compare with
   const before = (await packs.history(id)).length;
   await assert.rejects(packs.applyVersion(id, 901, { exact: true }), { message: /can no longer read the .*Nothing was changed/ });
   assert.equal(fs.readFileSync(steady, 'utf8'), 'my own setting');
@@ -348,4 +349,191 @@ test('files a pack overwrites outside config/ are backed up too, and Undo remove
   await packs.undo(r.instance.id, stamp);
   assert.equal(fs.readFileSync(options, 'utf8'), 'mine');
   assert.equal(fs.existsSync(added), false);
+});
+
+// ------------------------------------------------------------------ the record of the installed pack version
+
+test('with a record of the installed version, an update compares exactly even though its zip is gone (and Undo brings the record back)', async () => {
+  const { instances, modpacks, packs, give } = await installed();
+  await give(902);
+  const id = (await modpacks.installFromSource({ source: 'curseforge', projectId: 900, versionId: 902 })).instance.id;
+  await packs.label(id); // what the install handler in main.js does: this keeps the record
+  const rec = JSON.parse(fs.readFileSync(packs.recordFile(id), 'utf8'));
+  assert.equal(rec.versionId, '902');
+  assert.deepEqual(rec.config.map((c) => c.rel).sort(), ['config/shadow.toml', 'config/steady.toml']);
+  assert.deepEqual(rec.files.map((f) => f.rel).sort(), ['mods/beta.jar', 'mods/locked.jar'], 'the blocked file is in the list too');
+  const steady = path.join(instances.gameDir(id), 'config', 'steady.toml');
+  const shadow = path.join(instances.gameDir(id), 'config', 'shadow.toml');
+  fs.writeFileSync(steady, 'my own setting');
+  fs.rmSync(modpacks.archivePath('curseforge', 902, 'Pack-2.0.zip')); // gone from the cache, and CurseForge won't give it out
+
+  const p = await packs.preview(id, 901);
+  assert.equal(p.exact, true);
+  assert.equal(p.missing, null, "the review doesn't say it can't tell what the pack changed");
+  assert.deepEqual(p.config.kept, ['config/steady.toml']);
+  assert.deepEqual(p.config.changed, ['config/shadow.toml']);
+  assert.deepEqual(p.config.replaced, []);
+  assert.deepEqual(p.removed.map((r) => r.rel).sort(), ['mods/beta.jar', 'mods/locked.jar']);
+  assert.deepEqual(p.added.map((r) => r.rel), ['mods/alpha.jar']);
+  const r = await packs.applyVersion(id, 901, { exact: p.exact });
+  assert.equal(fs.readFileSync(steady, 'utf8'), 'my own setting', 'a config the pack did not change keeps your version');
+  assert.equal(fs.readFileSync(shadow, 'utf8'), 'version = "1.0"');
+  assert.equal(JSON.parse(fs.readFileSync(packs.recordFile(id), 'utf8')).versionId, '901', 'the record follows the update');
+
+  await packs.undo(id, r.backup);
+  assert.equal(JSON.parse(fs.readFileSync(packs.recordFile(id), 'utf8')).versionId, '902');
+  assert.equal((await packs.preview(id, 901)).exact, true, 'still exact after Undo, still without the zip');
+});
+
+test('with neither a record nor the zip, the review falls back to the files on disk', async () => {
+  const { instances, modpacks, packs, give } = await installed();
+  await give(902);
+  const id = (await modpacks.installFromSource({ source: 'curseforge', projectId: 900, versionId: 902 })).instance.id;
+  await packs.label(id);
+  fs.rmSync(packs.recordFile(id));
+  fs.rmSync(modpacks.archivePath('curseforge', 902, 'Pack-2.0.zip'));
+  const steady = path.join(instances.gameDir(id), 'config', 'steady.toml');
+  fs.writeFileSync(steady, 'my own setting');
+
+  const p = await packs.preview(id, 901);
+  assert.equal(p.exact, false);
+  assert.equal(p.missing.fileName, 'Pack-2.0.zip');
+  assert.deepEqual(p.config.kept, []);
+  assert.ok(p.config.replaced.includes('config/steady.toml'));
+  await packs.applyVersion(id, 901, { exact: p.exact });
+  assert.equal(fs.readFileSync(steady, 'utf8'), 'steady = true', 'every differing config is replaced');
+});
+
+test('an instance from before records gets one the next time its zip is there: in the cache, or in Downloads', async () => {
+  const { modpacks, packs, give } = await installed();
+  // In the cache (the Modrinth-style case: the zip was downloaded and is still among the kept ones).
+  const a = (await modpacks.installFromSource({ source: 'curseforge', projectId: 900, versionId: 901 })).instance.id;
+  assert.equal(fs.existsSync(packs.recordFile(a)), false, 'installed without labelling: like an instance from an older Junction');
+  assert.equal(await packs.recordFromCache(a), true);
+  assert.equal(JSON.parse(fs.readFileSync(packs.recordFile(a), 'utf8')).versionId, '901');
+  assert.equal(await packs.recordFromCache(a), false, 'only once');
+
+  // A blocked zip: not cached any more, then the user's own download turns up in Downloads.
+  await give(902);
+  const b = (await modpacks.installFromSource({ source: 'curseforge', projectId: 900, versionId: 902 })).instance.id;
+  const zip902 = modpacks.archivePath('curseforge', 902, 'Pack-2.0.zip');
+  fs.rmSync(zip902);
+  assert.equal(await packs.recordFromCache(b), false, 'never downloads, and has nothing to read');
+  assert.equal((await packs.preview(b, 901)).exact, false);
+  assert.equal(fs.existsSync(packs.recordFile(b)), false);
+  assert.deepEqual((await give(902)).file, { name: 'Pack-2.0.zip', from: 'downloads' }); // what the review handler in main.js does first
+  assert.equal((await packs.preview(b, 901)).exact, true);
+  assert.equal(JSON.parse(fs.readFileSync(packs.recordFile(b), 'utf8')).versionId, '902');
+  fs.rmSync(zip902);
+  assert.equal((await packs.preview(b, 901)).exact, true, 'exact from now on, without the zip');
+});
+
+test('a record for another version, or a damaged one, is not used', async () => {
+  const { modpacks, packs, give } = await installed();
+  await give(902);
+  const id = (await modpacks.installFromSource({ source: 'curseforge', projectId: 900, versionId: 902 })).instance.id;
+  await packs.label(id);
+  fs.rmSync(modpacks.archivePath('curseforge', 902, 'Pack-2.0.zip'));
+  const file = packs.recordFile(id);
+  const good = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...good, versionId: '901' }));
+  assert.equal((await packs.preview(id, 901)).exact, false);
+  fs.writeFileSync(file, '{ not json');
+  assert.equal((await packs.preview(id, 901)).exact, false);
+  fs.writeFileSync(file, JSON.stringify({ ...good, config: [{ rel: '../../escape.txt', sha1: 'x' }, ...good.config] }));
+  const p = await packs.preview(id, 901);
+  assert.equal(p.exact, true);
+  assert.ok(![...p.config.removed, ...p.config.kept].some((r) => r.includes('escape')), 'a path outside the instance is dropped');
+});
+
+// ------------------------------------------------------------------ pack files listed as yours, and going back a version
+
+/** Makes an index entry look like the damaged ones seen for real: the pack's own blocked mod, listed as added by you. */
+function loseLabel(instances, id, rel) {
+  const f = path.join(instances.instDir(id), 'content.json');
+  const idx = JSON.parse(fs.readFileSync(f, 'utf8'));
+  idx.files[rel].fromPack = false;
+  delete idx.files[rel].packFile;
+  delete idx.files[rel].packChanged;
+  fs.writeFileSync(f, JSON.stringify(idx));
+}
+
+test('pack files listed as yours go back to the pack from the record, without the zip; your own mods stay yours', async () => {
+  const { api, instances, modpacks, packs, give } = await installed();
+  await give(902);
+  const id = (await modpacks.installFromSource({ source: 'curseforge', projectId: 900, versionId: 902 })).instance.id;
+  await packs.label(id);
+  const mods = path.join(instances.gameDir(id), 'mods');
+  write(mods, 'locked.jar', api.jars[13]); // the blocked mod, put in place from Downloads
+  await packs.label(id);
+  loseLabel(instances, id, 'mods/locked.jar');
+  write(mods, 'beta-copy.jar', api.jars[12]); // your second copy of a pack mod: the pack's own copy already accounts for it
+  write(mods, 'locked-custom.jar', fabricJar('locked', 'locked', '9.9.9')); // your own build of a pack mod
+  write(mods, 'mousetweaks.jar', fabricJar('mousetweaks', 'Mouse Tweaks', '3.1')); // simply yours
+  fs.rmSync(modpacks.archivePath('curseforge', 902, 'Pack-2.0.zip'));
+  assert.equal(await packs.needsLabels(id), false, 'the labels are for this version, so only the repair can fix it');
+
+  const r = await packs.repairLabels(id);
+  assert.deepEqual(r.titles, ['locked']);
+  const list = await instances.listContent(id, 'mod');
+  const side = Object.fromEntries(list.map((m) => [m.fileName, m.fromPack]));
+  assert.deepEqual(side, { 'beta.jar': true, 'locked.jar': true, 'beta-copy.jar': false, 'locked-custom.jar': false, 'mousetweaks.jar': false });
+  assert.equal((await instances.readIndex(id)).files['mods/locked.jar'].packFile.versionId, 1300, 'Restore pack version knows the file again');
+  assert.equal((await packs.repairLabels(id)).moved, 0, 'nothing left to repair');
+});
+
+test("the review repairs the labels too and says so, so the Content list can refresh; without a record or zip nothing moves", async () => {
+  const { api, instances, modpacks, packs, give } = await installed();
+  await give(902);
+  const id = (await modpacks.installFromSource({ source: 'curseforge', projectId: 900, versionId: 902 })).instance.id;
+  write(path.join(instances.gameDir(id), 'mods'), 'locked.jar', api.jars[13]);
+  await packs.label(id);
+  loseLabel(instances, id, 'mods/locked.jar');
+  const p = await packs.preview(id, 901);
+  assert.equal(p.relabelled, 1);
+  assert.equal(p.keptAdditions, 0, 'the review and the list agree: no additions of your own');
+  assert.equal((await instances.listContent(id, 'mod')).find((m) => m.fileName === 'locked.jar').fromPack, true);
+
+  loseLabel(instances, id, 'mods/locked.jar');
+  fs.rmSync(packs.recordFile(id));
+  fs.rmSync(modpacks.archivePath('curseforge', 902, 'Pack-2.0.zip'));
+  assert.equal((await packs.repairLabels(id)).moved, 0, 'nothing to compare with: nothing is moved');
+});
+
+test('switching to an older version is "Go back", a newer one is "Update"', async () => {
+  const { modpacks, packs, give } = await installed();
+  await give(902);
+  const id = (await modpacks.installFromSource({ source: 'curseforge', projectId: 900, versionId: 902 })).instance.id;
+  await packs.label(id);
+  const back = await packs.preview(id, 901);
+  assert.equal(back.older, true);
+  assert.equal(back.from.date, '2026-02-01T00:00:00Z');
+  fs.rmSync(packs.recordFile(id)); // from the record or the zip: the same answer
+  assert.equal((await packs.preview(id, 901)).older, true);
+  await packs.applyVersion(id, 901);
+  assert.equal((await packs.preview(id, 902)).older, false);
+
+  const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+  const ui = read('src/renderer/pack.js');
+  assert.match(ui, /older \? `Go back to \$\{p\.to\.versionName\}` : `Update \$\{inst\.pack\.name\} to \$\{p\.to\.versionName\}`/);
+  assert.match(ui, /\$\{goWord\(older\)\} to \$\{p\.to\.versionName\}/);
+  assert.match(ui, /const goWord = \(older\) => packReviewWords\(older\)\.go/);
+  assert.match(read('src/main/main.js'), /needsLabels\(id\)\)\) \{[\s\S]{0,200}packlink\.repairLabels\(id\)/);
+});
+
+test('the Go back review says "Downgraded" and "downgraded", a real update keeps "Updated"', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'src/renderer/pack.js'), 'utf8');
+  const src = /function packReviewWords\(older\) \{[\s\S]*?\n\}/.exec(ui)[0];
+  const packReviewWords = new Function(`${src}; return packReviewWords;`)();
+  const back = packReviewWords(true);
+  const up = packReviewWords(false);
+  assert.deepEqual([back.go, back.moved, back.movedCount], ['Go back', 'Downgraded', 'downgraded']);
+  assert.deepEqual([up.go, up.moved, up.movedCount], ['Update', 'Updated', 'updated']);
+  assert.doesNotMatch(JSON.stringify(back), /[Uu]pdat|new version/, 'nothing in the Go back words says update or new');
+  // The window uses them: the section title, the summary line, and the button before the review has loaded.
+  assert.match(ui, /group\(words\.moved, 'upd', p\.updated/);
+  assert.match(ui, /`\$\{p\.updated\.length\} \$\{words\.movedCount\} · /);
+  assert.match(ui, /label: goWord\(target\.older\)/);
+  assert.doesNotMatch(ui, /group\('Updated'/);
+  assert.match(ui, /Use "Undo update" if something breaks/, 'the Undo wording stays');
 });

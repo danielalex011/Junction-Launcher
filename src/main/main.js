@@ -555,7 +555,11 @@ function registerIpc() {
     const inst = await instances.get(id);
     const zip = await manualPack(packRef(inst));
     if (zip.ask) return zip.ask;
-    const r = await ctx.tasks.run(`Repairing ${inst.name}`, (t) => modpacks.repair(id, { report: t.update }), { instanceId: id, kind: 'repair', icon: 'pack', heavy: true });
+    const r = await ctx.tasks.run(`Repairing ${inst.name}`, async (t) => {
+      const res = await modpacks.repair(id, { report: t.update });
+      await packlink.remember(id).catch(() => {}); // the pack version's record, for exact updates later
+      return res;
+    }, { instanceId: id, kind: 'repair', icon: 'pack', heavy: true });
     return { ...r, usedDownload: zip.used, blockedSession: startBlockedSession(id, r.blocked) };
   });
   handle('pack:checkUpdate', async (id) => {
@@ -565,7 +569,13 @@ function registerIpc() {
   });
   // Linked modpacks: labels, the page's header and changelog, review + update / switch / reinstall, undo, unlink.
   handle('pack:label', async (id, force = false) => {
-    if (!force && !(await packlink.needsLabels(id))) return { skipped: true };
+    if (!force && !(await packlink.needsLabels(id))) {
+      // Labels are for this version, but a pack file may still be listed as yours: the pack record puts it back (no network).
+      const fixed = await packlink.repairLabels(id).catch(() => ({ moved: 0, titles: [] }));
+      // An instance from before pack records gets one while its zip is still cached; the next visit can repair from it.
+      packlink.recordFromCache(id).catch(() => {});
+      return { skipped: true, repaired: fixed.moved, repairedTitles: fixed.titles };
+    }
     // A zip only the user can download: nothing to sort from, and no error to show (the install labelled the pack's files already).
     if ((await manualPack(packRef(await instances.get(id)))).ask) return { skipped: true };
     return ctx.tasks.run('Sorting pack content from your additions', () => packlink.label(id), { instanceId: id, kind: 'other', icon: 'pack' });

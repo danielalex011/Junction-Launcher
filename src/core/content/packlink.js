@@ -5,6 +5,8 @@
 //     writes content.json: it never moves, changes or deletes a file.
 //   - Compares two pack versions (mods added / removed / updated, config files changed) for the review window.
 //   - Pack updates and reinstalls with a backup first, keeping your additions and the pack mods you turned off.
+//   - Keeps a small record of the installed pack version (pack-record.json: its file list and the hash of every override file),
+//     so the next update compares exactly even when that version's zip is gone from the cache or can't be downloaded.
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
@@ -16,6 +18,8 @@ const { describeError, isRetryable } = require('../http');
 
 const MR_CDN = /^https:\/\/cdn\.modrinth\.com\/data\/([^/]+)\/versions\/([^/]+)\//;
 const PACK_BACKUPS_KEPT = 3;
+const RECORD_FILE = 'pack-record.json';
+const RECORD_FORMAT = 1;
 
 /** "sodium-fabric-0.5.13+mc1.20.1.jar" -> "sodium-fabric": the file name without its version, to match files across versions. */
 function fileStem(rel) {
@@ -235,14 +239,70 @@ class PackLink {
     this.sources = sources;
   }
 
-  async manifestFor(pack, versionId = pack.versionId) {
-    const { path: file, project, version } = await this.modpacks.packArchive(pack, versionId);
+  async readArchive(file) {
     const resolveCurseForge = async (manifest) => {
       if (!this.sources.curseforge.configured()) throw new Error('Reading a CurseForge pack needs your CurseForge API key. Add it in Settings.');
       return this.modpacks.resolveCurseForge(manifest, path.join(this.ctx.paths.cache, 'nowhere'));
     };
-    const m = await readPackArchive(file, { resolveCurseForge });
-    return { ...m, archive: file, project, version };
+    return readPackArchive(file, { resolveCurseForge });
+  }
+
+  async manifestFor(pack, versionId = pack.versionId) {
+    const { path: file, project, version } = await this.modpacks.packArchive(pack, versionId);
+    return { ...(await this.readArchive(file)), archive: file, project, version };
+  }
+
+  // ---- the record of the installed pack version ----------------------------------------------
+
+  recordFile(instId) { return path.join(this.instances.instDir(instId), RECORD_FILE); }
+
+  /** Saves what the installed pack version ships (as read from its zip), under the instance's lock. */
+  async saveRecord(instId, pack, m) {
+    const keep = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null));
+    const rec = {
+      format: RECORD_FORMAT, source: pack.source, projectId: pack.projectId, versionId: String(pack.versionId), versionName: pack.versionName || null,
+      packFormat: m.format, name: m.name || null, mcVersion: m.mcVersion || null, loader: m.loader || null, date: m.version?.date || null, savedAt: Date.now(),
+      files: m.files.map((f) => keep({
+        rel: f.rel, type: f.type || null, sha1: f.sha1, sha512: f.sha512, size: f.size, urls: (f.urls || []).filter((u) => /^https:\/\//i.test(u)),
+        source: f.source, projectId: f.projectId, versionId: f.versionId, title: f.title, versionName: f.versionName, icon: f.icon, override: f.override || undefined,
+      })),
+      config: m.config.map((c) => ({ rel: c.rel, sha1: c.sha1 })),
+    };
+    await this.instances.withLock(instId, () => writeJson(this.recordFile(instId), rec));
+  }
+
+  /** The record of the version the instance is linked to now, in the shape readPackArchive gives; null if there is none (or it is for another version). */
+  async storedRecord(inst) {
+    if (!isLinkedPack(inst)) return null;
+    const rec = await readJson(this.recordFile(inst.id), null);
+    if (!rec || rec.format !== RECORD_FORMAT || !Array.isArray(rec.files) || !Array.isArray(rec.config)) return null;
+    const p = inst.pack;
+    if (rec.source !== p.source || String(rec.projectId) !== String(p.projectId) || rec.versionId !== String(p.versionId)) return null;
+    const safe = (rel) => { try { return typeof rel === 'string' && Boolean(rel) && Boolean(safeJoin('/x', rel)); } catch { return false; } };
+    return {
+      format: rec.packFormat, name: rec.name, versionName: rec.versionName, mcVersion: rec.mcVersion, loader: rec.loader, date: rec.date || null, fromRecord: true,
+      files: rec.files.filter((f) => f && safe(f.rel)).map((f) => ({ ...f, type: typeof f.type === 'string' ? f.type : null, urls: Array.isArray(f.urls) ? f.urls : [], override: Boolean(f.override) })),
+      config: rec.config.filter((c) => c && safe(c.rel) && typeof c.sha1 === 'string'),
+    };
+  }
+
+  /** Records the installed version from its zip (after a repair: the zip was just read). */
+  async remember(instId) {
+    const inst = await this.instances.get(instId);
+    if (!isLinkedPack(inst)) return false;
+    await this.saveRecord(instId, inst.pack, await this.manifestFor(inst.pack));
+    return true;
+  }
+
+  /** An instance from before records: makes one if the installed version's zip is in the cache. Never downloads the zip. */
+  async recordFromCache(instId) {
+    const inst = await this.instances.get(instId);
+    if (!isLinkedPack(inst) || (await this.storedRecord(inst))) return false;
+    const { version, file } = await this.modpacks.lookupPack(inst.pack.source, inst.pack.projectId, inst.pack.versionId);
+    const local = await this.modpacks.cachedArchive(inst.pack.source, version.id, file);
+    if (!local) return false;
+    await this.saveRecord(instId, inst.pack, await this.readArchive(local));
+    return true;
   }
 
   /** Brings every content type's index up to date (sha1s), then returns content.json's files. */
@@ -258,14 +318,18 @@ class PackLink {
   async label(instId, { manifest = null } = {}) {
     const inst = await this.instances.get(instId);
     if (!isLinkedPack(inst)) return { labelled: 0, changed: 0, additions: 0, skipped: true };
-    const m = manifest || (await this.manifestFor(inst.pack));
+    const m = manifest || (await this.storedRecord(inst)) || (await this.manifestFor(inst.pack));
+    // Read from the installed version's own zip: keep it as the record, so later updates compare exactly without the zip.
+    if (!m.fromRecord && m.archive && String(m.version?.id) === String(inst.pack.versionId)) await this.saveRecord(instId, inst.pack, m);
     const entries = await this.freshEntries(instId);
     const plan = planLabels(entries, m);
     let changed = 0;
+    let moved = 0; // files that change sides (yours <-> the pack's): the Content list on screen is out of date then
     await this.instances.withIndex(instId, (idx) => {
       for (const [rel, l] of Object.entries(plan.labels)) {
         if (!idx.files[rel]) continue;
         const e = idx.files[rel];
+        if (!e.fromPack) moved++;
         e.fromPack = true;
         e.packChanged = l.packChanged || undefined;
         e.packFile = l.packFile;
@@ -279,13 +343,54 @@ class PackLink {
       for (const rel of plan.notPack) {
         const e = idx.files[rel];
         if (!e) continue;
+        if (e.fromPack) moved++;
         delete e.packChanged; delete e.packFile;
         e.fromPack = false;
         if (e.source === 'pack') e.source = 'local';
       }
       idx.packLabels = { versionId: String(inst.pack.versionId), at: Date.now() };
     });
-    return { labelled: Object.keys(plan.labels).length, changed, additions: plan.notPack.length, missing: plan.missing.length };
+    return { labelled: Object.keys(plan.labels).length, changed, additions: plan.notPack.length, missing: plan.missing.length, moved };
+  }
+
+  /**
+   * Pack files listed as yours although the labels are for this version (an index entry lost its pack label, for example a blocked
+   * mod added from Downloads while the folder was being listed). Uses the pack record, never the network, and only moves a file that
+   * is byte for byte one the pack ships and that no pack file already accounts for: a mod you added or changed yourself stays yours.
+   */
+  async repairLabels(instId) {
+    const inst = await this.instances.get(instId);
+    const m = await this.storedRecord(inst);
+    if (!m) return { moved: 0, titles: [] };
+    const entries = await this.freshEntries(instId);
+    const bySha = new Map();
+    for (const f of m.files) if (f.type && f.sha1) bySha.set(String(f.sha1).toLowerCase(), f);
+    const claimed = new Set(Object.values(entries).filter((e) => e.fromPack && e.sha1).map((e) => String(e.sha1).toLowerCase()));
+    const fix = [];
+    for (const [rel, e] of Object.entries(entries)) {
+      if (e.fromPack || !contentType(rel) || !e.sha1) continue;
+      const sha = String(e.sha1).toLowerCase();
+      const f = bySha.get(sha);
+      if (!f || claimed.has(sha)) continue;
+      claimed.add(sha); // two copies of the same file: only one is the pack's
+      fix.push([rel, f]);
+    }
+    if (!fix.length) return { moved: 0, titles: [] };
+    const titles = [];
+    await this.instances.withIndex(instId, (idx) => {
+      for (const [rel, f] of fix) {
+        const e = idx.files[rel];
+        if (!e || e.fromPack || String(e.sha1 || '').toLowerCase() !== String(f.sha1).toLowerCase()) continue;
+        e.fromPack = true;
+        delete e.packChanged;
+        e.packFile = packFileOf(f);
+        if (!e.source || e.source === 'local') {
+          if (f.source) { e.source = f.source; e.projectId = f.projectId; e.versionId = f.versionId; } else if (f.override) e.source = 'pack';
+        }
+        titles.push(e.title || e.meta?.name || prettyName(rel));
+      }
+    });
+    return { moved: titles.length, titles };
   }
 
   /** Whether the labels belong to the version the instance is linked to now. */
@@ -438,12 +543,16 @@ class PackLink {
     const inst = await this.instances.get(instId);
     if (!isLinkedPack(inst)) throw new Error('This instance is not linked to a modpack.');
     let missing = null; // why the installed version's file list can't be read
+    const record = await this.storedRecord(inst); // the installed version's file list, kept at install: no zip needed
     const [cur, next] = await Promise.all([
-      this.manifestFor(inst.pack).catch((e) => { missing = { noFile: e.code === 'PACK_BLOCKED', fileName: e.blockedPack?.fileName || null, pageUrl: e.blockedPack?.pageUrl || null, why: describeError(e) }; return null; }),
+      record || this.manifestFor(inst.pack).catch((e) => { missing = { noFile: e.code === 'PACK_BLOCKED', fileName: e.blockedPack?.fileName || null, pageUrl: e.blockedPack?.pageUrl || null, why: describeError(e) }; return null; }),
       this.manifestFor(inst.pack, versionId),
     ]);
     // With the installed version's list at hand the labels are brought up to date: "yours" and "the pack's" must be right here.
-    if (cur) await this.label(instId, { manifest: cur });
+    const relabelled = cur ? (await this.label(instId, { manifest: cur })).moved : 0;
+    // Which way the switch goes: back to an older version is not an "update".
+    let fromDate = cur?.version?.date || cur?.date || null;
+    if (!fromDate) fromDate = (await this.modpacks.lookupPack(inst.pack.source, inst.pack.projectId, inst.pack.versionId).catch(() => null))?.version?.date || null;
     const entries = await this.freshEntries(instId);
     const switching = String(versionId) !== String(inst.pack.versionId);
     const from = cur || { files: Object.entries(entries).filter(([, e]) => e.fromPack).map(([rel, e]) => ({ rel, type: contentType(rel), sha1: e.sha1, source: e.source, projectId: e.projectId, versionId: e.versionId, title: e.title })), config: [] };
@@ -470,8 +579,10 @@ class PackLink {
       return { rel, title: e.title || e.meta?.name || prettyName(rel), replaced: stays };
     });
     return {
-      from: { versionId: inst.pack.versionId, versionName: inst.pack.versionName, mcVersion: inst.mcVersion, loader: inst.loader },
+      from: { versionId: inst.pack.versionId, versionName: inst.pack.versionName, date: fromDate, mcVersion: inst.mcVersion, loader: inst.loader },
       to: { versionId: next.version.id, versionName: next.version.versionNumber, date: next.version.date, mcVersion: next.mcVersion, loader: next.loader, releaseType: next.version.releaseType },
+      older: Boolean(fromDate && next.version.date && new Date(next.version.date) < new Date(fromDate)),
+      relabelled,
       ...diff,
       config: await this.compareConfig(instId, cur, next, { keepUnchanged: switching }),
       exact: Boolean(cur),
@@ -575,6 +686,7 @@ class PackLink {
     }
     await fsp.copyFile(path.join(this.instances.instDir(instId), 'content.json'), path.join(dir, 'content.json')).catch(() => {});
     await fsp.copyFile(path.join(this.instances.instDir(instId), 'instance.json'), path.join(dir, 'instance.json'));
+    await fsp.copyFile(this.recordFile(instId), path.join(dir, RECORD_FILE)).catch(() => {});
     await writeJson(path.join(dir, 'pack-backup.json'), { stamp, date: Date.now(), ...record, other, created });
     const all = (await fsp.readdir(this.backupsDir(instId)).catch(() => [])).sort().reverse();
     for (const old of all.slice(PACK_BACKUPS_KEPT)) await fsp.rm(path.join(this.backupsDir(instId), old), { recursive: true, force: true });
@@ -616,6 +728,11 @@ class PackLink {
     }
     await fsp.copyFile(path.join(dir, 'instance.json'), path.join(this.instances.instDir(instId), 'instance.json'));
     if (await exists(path.join(dir, 'content.json'))) await fsp.copyFile(path.join(dir, 'content.json'), path.join(this.instances.instDir(instId), 'content.json'));
+    // The record goes back with the version (a backup from before records: none, so the newer version's record goes).
+    await this.instances.withLock(instId, async () => {
+      if (await exists(path.join(dir, RECORD_FILE))) await fsp.copyFile(path.join(dir, RECORD_FILE), this.recordFile(instId));
+      else await fsp.rm(this.recordFile(instId), { force: true });
+    });
     await fsp.rm(dir, { recursive: true, force: true });
     return { restored: true };
   }
@@ -637,8 +754,11 @@ class PackLink {
     // Both archives first: if the new one can only be downloaded by the user, nothing is backed up or removed yet.
     // The installed version's file list says which configs the pack leaves unchanged; those keep your version.
     // (A reinstall resets everything.) `exact` is what the review showed: true promised that, false said it can't be done.
+    // The record kept at install has that list; the old zip is only read when there is no record.
     let before = null;
-    if (action === 'update' && String(versionId) !== String(inst.pack.versionId)) {
+    const record = action === 'update' && String(versionId) !== String(inst.pack.versionId) ? await this.storedRecord(inst) : null;
+    if (record) before = new Map(record.config.map((c) => [c.rel, c.sha1]));
+    else if (action === 'update' && String(versionId) !== String(inst.pack.versionId)) {
       try { before = overrideHashes((await this.modpacks.packArchive(inst.pack)).path); } catch (e) {
         if (exact === true) throw new Error(`Junction can no longer read the ${inst.pack.versionName || 'installed'} pack file, so it can't tell which config files to keep. Nothing was changed. Open the review again.`);
         if (exact === undefined && e.code !== 'PACK_BLOCKED' && isRetryable(e)) throw e; // no review was shown: try again later rather than replace more than needed

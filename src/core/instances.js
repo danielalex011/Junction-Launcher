@@ -163,21 +163,28 @@ class Instances {
     await writeJson(path.join(this.instDir(id), 'content.json'), idx);
   }
 
-  /** Serialises index edits per instance so parallel installs don't clobber each other. */
-  async withIndex(id, fn) {
+  /** Runs fn while holding the instance's lock: content.json and the pack record are written one at a time. Never nest it. */
+  async withLock(id, fn) {
     const prev = this.locks.get(id) || Promise.resolve();
     let release;
     const cur = new Promise((r) => { release = r; });
     this.locks.set(id, prev.then(() => cur));
     await prev;
     try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  /** Serialises index edits per instance so parallel installs don't clobber each other. */
+  async withIndex(id, fn) {
+    return this.withLock(id, async () => {
       const idx = await this.readIndex(id);
       const r = await fn(idx);
       await this.writeIndex(id, idx);
       return r;
-    } finally {
-      release();
-    }
+    });
   }
 
   /** Lists files of one content type, merged with index info and jar metadata. */
