@@ -87,4 +87,39 @@ function demoSkin() {
   });
 }
 
-module.exports = { makePng, demoSkin, tmpDir, fakeFetch, makeCtx, sha1, sha512, fabricJar, forgeJar };
+/**
+ * A compiled class, as far as Junction reads one: `members` it defines ("run()V", a field "COUNT:I"), `uses` of other
+ * classes' members ([[class, member]]), classes it only `names`, and the targets if it is a `mixin`.
+ */
+function classFile(name, { superName = 'java/lang/Object', interfaces = [], members = [], uses = [], names = [], mixin = null } = {}) {
+  const pool = [];
+  const seen = new Map();
+  const add = (key, bytes) => { if (!seen.has(key)) { pool.push(bytes); seen.set(key, pool.length); } return seen.get(key); };
+  const u2 = (...n) => { const b = Buffer.alloc(n.length * 2); n.forEach((x, i) => b.writeUInt16BE(x, i * 2)); return b; };
+  const utf = (s) => add(`u${s}`, Buffer.concat([Buffer.from([1]), u2(Buffer.byteLength(s)), Buffer.from(s)]));
+  const cls = (s) => { const n = utf(s); return add(`c${s}`, Buffer.concat([Buffer.from([7]), u2(n)])); };
+  const split = (member) => { const field = member.includes(':') && !member.includes('('); const at = field ? member.indexOf(':') : member.indexOf('('); return { field, n: member.slice(0, at), d: member.slice(field ? at + 1 : at) }; };
+  const self = cls(name);
+  const parent = cls(superName);
+  const ifs = interfaces.map(cls);
+  names.forEach(cls);
+  for (const [owner, member] of uses) {
+    const m = split(member);
+    const nat = add(`n${member}`, Buffer.concat([Buffer.from([12]), u2(utf(m.n), utf(m.d))]));
+    add(`r${owner} ${member}`, Buffer.concat([Buffer.from([m.field ? 9 : 10]), u2(cls(owner), nat)]));
+  }
+  const table = (list) => Buffer.concat([u2(list.length), ...list.map((m) => u2(1, utf(m.n), utf(m.d), 0))]);
+  const own = members.map(split);
+  const fields = table(own.filter((m) => m.field));
+  const methods = table(own.filter((m) => !m.field));
+  let attributes = u2(0);
+  if (mixin) {
+    const body = Buffer.concat([u2(1, utf('Lorg/spongepowered/asm/mixin/Mixin;'), 1, utf('value')), Buffer.from('['), u2(mixin.length), ...mixin.map((t) => Buffer.concat([Buffer.from('c'), u2(utf(`L${t};`))]))]);
+    const kind = utf('RuntimeInvisibleAnnotations');
+    const length = Buffer.alloc(4); length.writeUInt32BE(body.length);
+    attributes = Buffer.concat([u2(1, kind), length, body]);
+  }
+  return Buffer.concat([Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65]), u2(pool.length + 1), ...pool, u2(1, self, parent, ifs.length, ...ifs), fields, methods, attributes]);
+}
+
+module.exports = { classFile, makePng, demoSkin, tmpDir, fakeFetch, makeCtx, sha1, sha512, fabricJar, forgeJar };

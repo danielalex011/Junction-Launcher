@@ -54,6 +54,8 @@ Results from both sites appear together. A project published on both shows up on
 
 A modpack stays linked to its source. Junction knows which files belong to the pack (locked, so they change only with pack updates) and which you added yourself, and shows what you changed. Update the pack, switch to another version or reinstall it, and your additions stay. Updating keeps your edits to config files the pack didn't change; where it did change them, the review lists the ones being replaced. A backup is made first, so any pack change can be undone.
 
+Before you press Play, Junction reads what the mods say they need. If a library is too old or two mods refuse to run together, you see it in plain words instead of a loader error. It also looks for mods that use something another mod's installed version doesn't have, and warns that the game may crash. **Fix** shows every change before making it (with Undo). A warning you decide to live with isn't brought up again until one of the mods in it changes. Packs made for another mod loader or Minecraft version can't be combined, and Junction says so before downloading anything.
+
 <img src="docs/screenshots/modpack-content.png" alt="A linked modpack's content list: files from the pack, files added by the player, a changed file">
 
 ### Updates you control

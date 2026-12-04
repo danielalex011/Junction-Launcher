@@ -125,7 +125,8 @@ function packHero(inst, token) {
     if (!last || stale(token)) return;
     // "Update both" is one backup: one Undo puts both packs back.
     const both = last.layer === 'both';
-    const what = both ? 'update of both packs' : last.action === 'reinstall' ? 'reinstall' : last.action === 'add-missing' ? 'added files' : 'update';
+    const fix = last.action === 'fix'; // a mod fix (depfix.js): only the files it changed go back
+    const what = fix ? 'mod fix' : both ? 'update of both packs' : last.action === 'reinstall' ? 'reinstall' : last.action === 'add-missing' ? 'added files' : 'update';
     const before = both
       ? [last.from ? `${packShort(last.packName || inst.pack.name)} ${last.from}` : null, last.from2 ? `${packShort(last.packName2 || inst.pack2?.name || '')} ${last.from2}` : null].filter(Boolean).join(' and ')
       : last.from;
@@ -133,8 +134,13 @@ function packHero(inst, token) {
     // With two packs, the button says which pack's change it takes back.
     const whose = last.layer === 'pack2' && last.packName ? `${packShort(last.packName)} ` : '';
     undoSlot.replaceChildren(h('button', {
-      class: 'btn sm ghost', type: 'button', title: `Puts back the mods, configs and settings from before the ${what} (${ago(last.date)}).`,
+      class: 'btn sm ghost', type: 'button', title: fix ? `Puts back the files the mod fix changed (${ago(last.date)}).` : `Puts back the mods, configs and settings from before the ${what} (${ago(last.date)}).`,
       onclick: async () => {
+        if (fix) {
+          if (!(await confirmDialog('Undo the mod fix?', `The files the fix replaced come back, what it added is removed, and the mods it turned off are on again. Nothing else changes.`, 'Undo'))) return;
+          try { await undoModFix(inst, last.stamp); } catch (e) { toast(e.message, 'error'); }
+          return;
+        }
         if (!(await confirmDialog(last.action === 'add-missing' ? `Undo adding ${whose}files?` : `Undo the ${whose}${what}?`, `This puts ${inst.name} back exactly as it was before (${both ? before || 'the previous versions' : `${whose}${last.from || 'the previous version'}`}): mods, resource packs, shaders and config files. Worlds are not touched.`, 'Undo'))) return;
         try { await call('pack:undo', inst.id, last.stamp); toast(`Back to ${before || 'the previous version'}`, 'good'); go('instance', { id: inst.id }); } catch (e) { toast(e.message, 'error'); }
       },
@@ -164,9 +170,10 @@ async function renderPackChangelog(inst, root, token) {
   try { list = await call('pack:changelog', inst.id); } catch (e) { root.replaceChildren(h('div', { class: 'notice warn' }, icon('alert'), e.message)); return; }
   if (stale(token)) return;
   const newer = list.filter((v) => v.newer).length;
+  const unusable = list.some((v) => v.otherSetup); // two packs: later versions made for another Minecraft version or loader
   const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const sections = list.map((v) => `<section class="${v.newer ? 'newer' : v.current ? 'current' : ''}">
-    <header><b>${esc(v.versionNumber)}</b>${v.newer ? '<span class="tag new">Newer</span>' : ''}${v.current ? '<span class="tag cur">Installed</span>' : ''}${v.releaseType && v.releaseType !== 'release' ? `<span class="tag">${esc(v.releaseType)}</span>` : ''}<span class="date">${esc(new Date(v.date).toLocaleDateString())}</span></header>
+    <header><b>${esc(v.versionNumber)}</b>${v.newer ? '<span class="tag new">Newer</span>' : ''}${v.otherSetup ? `<span class="tag">For ${esc(v.otherSetup)} only</span>` : ''}${v.current ? '<span class="tag cur">Installed</span>' : ''}${v.releaseType && v.releaseType !== 'release' ? `<span class="tag">${esc(v.releaseType)}</span>` : ''}<span class="date">${esc(new Date(v.date).toLocaleDateString())}</span></header>
     <div class="body">${v.html || '<p class="none">No changelog for this version.</p>'}</div></section>`).join('');
   const frame = h('iframe', { class: 'desc-frame changelog-frame', sandbox: 'allow-popups allow-popups-to-escape-sandbox', referrerpolicy: 'no-referrer' });
   const f = frameTheme();
@@ -185,7 +192,7 @@ async function renderPackChangelog(inst, root, token) {
   </style></head><body>${sections || '<p class="none">This modpack has no changelogs.</p>'}</body></html>`;
   root.replaceChildren(
     h('div', { class: 'toolbar' },
-      newer ? h('span', { class: 'badge plain', style: { color: 'var(--accent)', background: 'color-mix(in srgb, var(--accent) 14%, transparent)' } }, `${newer} newer version${newer === 1 ? '' : 's'}`) : h('span', { class: 'muted small' }, `You have the newest version (${inst.pack.versionName}).`),
+      newer ? h('span', { class: 'badge plain', style: { color: 'var(--accent)', background: 'color-mix(in srgb, var(--accent) 14%, transparent)' } }, `${newer} newer version${newer === 1 ? '' : 's'}`) : h('span', { class: 'muted small' }, unusable ? `You have the newest version that works here (${inst.pack.versionName}).` : `You have the newest version (${inst.pack.versionName}).`),
       h('span', { class: 'muted small' }, newer ? 'Highlighted below: read what\'s coming before you update.' : ''),
       h('div', { class: 'grow' }),
       inst.pack.url ? h('button', { class: 'btn ghost sm', type: 'button', onclick: () => call('shell:open', inst.pack.url) }, icon('external', 14), `Open on ${SRC[inst.pack.source]}`) : null),
@@ -219,7 +226,7 @@ async function switchVersionDialog(inst, layer = 'pack') {
     }, h('input', { type: 'radio', name: 'pv', checked: chosen?.id === v.id, disabled: v.current }), releaseBadge(v.releaseType),
     h('div', { style: { minWidth: 0 } },
       h('div', { class: 'i-title ellipsis' }, v.versionNumber, v.current ? h('span', { class: 'badge good plain', style: { marginLeft: '8px' } }, 'Installed') : null),
-      h('div', { class: 'i-file ellipsis' }, `${ago(v.date)}${v.gameVersions?.length ? ` · Minecraft ${v.gameVersions.join(', ')}` : ''}${v.otherGame ? ` · not for Minecraft ${inst.mcVersion}` : ''}`)))));
+      h('div', { class: 'i-file ellipsis' }, `${ago(v.date)}${v.gameVersions?.length ? ` · Minecraft ${v.gameVersions.join(', ')}` : ''}${v.otherGame ? ` · not for Minecraft ${inst.mcVersion}` : ''}${v.otherLoader ? ` · ${v.otherLoader} only` : ''}`)))));
     draw();
   } catch (e) { box.replaceChildren(h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'), e.message)); }
 }
@@ -273,6 +280,7 @@ async function packReviewDialog(inst, target, layer = 'pack') {
         if (r.cancelled) return true; // low disk space and the user chose Cancel: keep the window open
         applied = true;
         await handleInstallResult({ ...r, installed: [] }, inst.id);
+        if (!r.blockedSession) setTimeout(() => afterModChange(inst.id), 0);
         if (two) {
           toast(`${short} is on ${target.versionNumber || packReviewWords(target.older).fallback}${r.loader ? `, now on ${LOADER[r.loader.type] || r.loader.type} ${r.loader.version || ''}` : ''}. Use "Undo" on the Settings tab if something breaks.`, 'good', 8000);
           go('instance', { id: inst.id, tab: 'settings' });
@@ -299,6 +307,11 @@ async function packReviewDialog(inst, target, layer = 'pack') {
       m.el.querySelector('.m-head h2').textContent = `${goWord(target.older)} ${target.older ? 'to' : `${P.name} to`} ${p.blockedPack.versionName}`;
       panel = blockedPackPanel(p.blockedPack, () => { body.replaceChildren(loading('Found it. Reading both versions of the modpack…')); load(); });
       body.replaceChildren(panel.el);
+      return;
+    }
+    if (p.early) { // another loader or Minecraft version, going by the site's listing: nothing was downloaded, nothing to compare
+      goBtn.disabled = true;
+      body.replaceChildren(h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'), p.blocked));
       return;
     }
     exact = p.exact;
@@ -410,6 +423,7 @@ function packReviewBody(inst, p, { two = false, combined = false, running = fals
       h('summary', null, h('span', { class: 'rv-dot cfg' }), 'Config files', h('span', { class: 'count' }, String(cfg.length)), p.config.same ? h('span', { class: 'muted small' }, `${p.config.same} unchanged`) : null),
       h('div', { class: 'rv-cfg' }, cfg.map(([k, cls, r]) => h('div', null, h('span', { class: `badge plain ${cls}` }, k), h('code', null, r))))) : null,
     h('div', { class: 'rv-keep' },
+      inst.pack2 && !combined ? h('div', null, icon('info', 14), MODFIX_AFTER_NOTE) : null,
       two && p.shared?.some((r) => r.switches) ? h('div', { class: 'rv-additions' }, icon('check', 14), `Apart from the mods both packs ship (listed above), only ${short}'s own files change.${p.keptAdditions ? ' The files you added yourself are not touched.' : ''}`)
         : two && combined ? h('div', { class: 'rv-additions' }, icon('check', 14), `This part only changes ${short}'s own files.${p.keptAdditions ? ' The files you added yourself are not touched.' : ''}`)
         : two ? h('div', { class: 'rv-additions' }, icon('check', 14), `Only ${short}'s own files change. ${mainShort}'s files${p.keptAdditions ? ' and the files you added yourself' : ''} are not touched.`)
@@ -471,6 +485,7 @@ async function bothReviewDialog(inst, targets) {
         if (r.cancelled) return true;
         applied = true;
         await handleInstallResult({ ...r, installed: [] }, inst.id);
+        if (!r.blockedSession) setTimeout(() => afterModChange(inst.id), 0);
         if (r.removedCovered?.length) toast(`Removed your own copy of ${r.removedCovered.slice(0, 3).join(', ')}${r.removedCovered.length > 3 ? ` and ${r.removedCovered.length - 3} more` : ''}: ${ms} includes ${r.removedCovered.length === 1 ? 'it' : 'them'} now.`, 'info', 9000);
         if (r.keptDuplicates?.length) toast(`Kept your own copy of ${r.keptDuplicates.slice(0, 3).join(', ')}${r.keptDuplicates.length > 3 ? ` and ${r.keptDuplicates.length - 3} more` : ''}: ${r.keptDuplicates.length === 1 ? 'it is' : 'they are'} in ${ms} too now.`, 'info', 9000);
         toast(`${ms} is on ${p.main.to.versionName} and ${ss} on ${p.second.to.versionName}${r.loader ? `, now on ${LOADER[r.loader.type] || r.loader.type} ${r.loader.version || ''}` : ''}. Use "Undo both updates" if something breaks.`, 'good', 9000);
@@ -507,24 +522,27 @@ async function bothReviewDialog(inst, targets) {
     const names = [inst.pack.name, inst.pack2.name];
     goBtn.disabled = running || blocked.length > 0;
     goBtn.replaceChildren(icon('arrowUp'), 'Update both');
+    const canAlone = p.alone && (p.alone.main || p.alone.second);
+    const refusal = blocked.length ? h('div', { class: 'notice warn both-blocked', style: { margin: 0 } }, icon('alert'), h('div', { class: 'grow' },
+      h('div', null, h('b', null, 'These two versions can’t be updated together. '), blocked.map((b) => shortNames(b, names)).join(' ')),
+      canAlone ? h('div', { class: 'row wrap', style: { gap: '8px', marginTop: '8px' } },
+        p.alone.main ? alone('pack', p.alone.main, p.main.to.versionName) : null,
+        p.alone.second ? alone('pack2', p.alone.second, p.second.to.versionName) : null) : null)) : null;
+    if (p.early) { body.replaceChildren(refusal); return; } // going by the listings: nothing was downloaded, nothing to compare
     const main = packReviewBody(inst, p.main, { combined: true });
     const second = packReviewBody(inst, p.second, { two: true, combined: true });
     dupes = main.dupes;
-    const canAlone = p.alone && (p.alone.main || p.alone.second);
     body.replaceChildren(
       ...(p.usedFiles || []).map((f) => usedFileHint(f)),
-      blocked.length ? h('div', { class: 'notice warn both-blocked', style: { margin: 0 } }, icon('alert'), h('div', { class: 'grow' },
-        h('div', null, h('b', null, 'These two versions can’t be updated together. '), blocked.map((b) => shortNames(b, names)).join(' ')),
-        canAlone ? h('div', { class: 'row wrap', style: { gap: '8px', marginTop: '8px' } },
-          p.alone.main ? alone('pack', p.alone.main, p.main.to.versionName) : null,
-          p.alone.second ? alone('pack2', p.alone.second, p.second.to.versionName) : null) : null)) : null,
+      refusal,
       running ? h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'), 'Minecraft is running from this instance. Close the game first.') : null,
       p.loader ? h('div', { class: 'notice info', style: { margin: 0 } }, icon('info'), `After both updates the loader is ${LOADER[p.loader.to?.type] || p.loader.to?.type} ${p.loader.to?.version || ''} (now ${LOADER[p.loader.from?.type] || p.loader.from?.type} ${p.loader.from?.version || ''}): ${shortNames(p.loader.reason, names)}`) : null,
       part(1, inst.pack.name, false, p.main, main.nodes, null),
       part(2, inst.pack2.name, true, p.second, second.nodes, `Worked out against ${ms} ${p.main.to.versionName}: where both ship a mod, the newer copy of the two is used.`),
       h('div', { class: 'rv-keep' },
         h('div', null, icon('info', 14), 'One backup of both packs’ mods, resource packs, shaders, configs and every other file they overwrite is made first, so one Undo puts both back.'),
-        h('div', null, icon('info', 14), `${ms} is updated first, then ${ss}. If either part fails, both packs are put back as they were.`)));
+        h('div', null, icon('info', 14), `${ms} is updated first, then ${ss}. If either part fails, both packs are put back as they were.`),
+        h('div', null, icon('info', 14), MODFIX_AFTER_NOTE)));
     m.el.tabIndex = -1;
     m.el.focus({ preventScroll: true });
   };
@@ -598,6 +616,7 @@ function reinstallDialog(inst) {
         const r = await callPack('pack:apply', inst.id, inst.pack.versionId, { action: 'reinstall', keepAdditions: keep });
         if (r.cancelled) return true;
         await handleInstallResult({ ...r, installed: [] }, inst.id);
+        if (!r.blockedSession) setTimeout(() => afterModChange(inst.id), 0);
         toast(`Reinstalled ${inst.pack.name}. Use "Undo reinstall" if you need anything back.`, 'good', 8000);
         go('instance', { id: inst.id });
       } },

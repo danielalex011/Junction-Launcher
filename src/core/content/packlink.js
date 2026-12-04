@@ -16,8 +16,10 @@ const { detectPackFormat, contentType, normRel, layerMark } = require('./modpack
 const { adoptable, projectKey, entryKey, sharedPairs, secondWins, shadowedRels, sharedPlan, virtualEntry, winnerOf } = require('./shared');
 const { readModMetadata } = require('./metadata');
 const { CurseForge } = require('../sources/curseforge');
-const { safeJoin, ensureDir, exists, hashBuffer, hashFile, readJson, writeJson, matchKey, compareVersions } = require('../util');
+const { safeJoin, ensureDir, exists, hashBuffer, hashFile, readJson, writeJson, matchKey } = require('../util');
 const { describeError, isRetryable } = require('../http');
+const fit = require('./fit');
+const { mavenCompare } = require('./modreqs');
 
 const MR_CDN = /^https:\/\/cdn\.modrinth\.com\/data\/([^/]+)\/versions\/([^/]+)\//;
 const PACK_BACKUPS_KEPT = 3;
@@ -33,7 +35,8 @@ const RECORD_FORMAT = 1;
 function pickLoader(mainLoader, secondLoader, { mainName = 'the main pack', secondName = 'the second pack' } = {}) {
   const main = mainLoader || { type: 'vanilla' };
   if (!secondLoader || secondLoader.type !== main.type || !secondLoader.version) return { loader: main, from: 'pack', reason: `${mainName} sets it.` };
-  if (!main.version || compareVersions(String(secondLoader.version), String(main.version)) > 0) {
+  // (mavenCompare, so "21.4.0-beta" counts as older than "21.4.0".)
+  if (!main.version || mavenCompare(String(secondLoader.version), String(main.version)) > 0) {
     return { loader: { ...main, version: secondLoader.version }, from: 'pack2', reason: `${secondName} needs ${secondLoader.version}, newer than ${mainName}'s ${main.version || 'build'}.` };
   }
   const same = String(secondLoader.version) === String(main.version);
@@ -633,16 +636,15 @@ class PackLink {
 
   // ---- what the pack page shows -------------------------------------------------------------
 
-  /** Newest version of the linked pack, if it is newer than the installed one (by date; a beta you picked is not "behind"). */
+  /** Newest version of the linked pack, if it is newer than the installed one (by date; a beta you picked is not "behind").
+   *  Next to a second pack only versions for the instance's Minecraft version and loader count: others can't be used. */
   async checkUpdate(instId) {
     const inst = await this.instances.get(instId);
     if (!isLinkedPack(inst)) return null;
-    const list = (await this.sources[inst.pack.source].versions(inst.pack.projectId, {})).sort((a, b) => new Date(b.date) - new Date(a.date));
-    const cur = list.find((v) => String(v.id) === String(inst.pack.versionId));
-    const latest = list.find((v) => v.releaseType === 'release') || list[0];
-    if (!latest || String(latest.id) === String(inst.pack.versionId)) return null;
-    if (cur && new Date(latest.date) <= new Date(cur.date)) return null;
-    return { versionId: latest.id, versionName: latest.versionNumber, date: latest.date, releaseType: latest.releaseType };
+    const list = await this.sources[inst.pack.source].versions(inst.pack.projectId, {});
+    const latest = fit.newestUpdate(list, inst.pack.versionId, hasSecondPack(inst) ? fit.ofInstance(inst) : null);
+    if (!latest) return null;
+    return { versionId: latest.id, versionName: latest.versionNumber, date: latest.date, releaseType: latest.releaseType, gameVersions: latest.gameVersions || [], loaders: latest.loaders || [] };
   }
 
   /** The pack's versions, newest first, for Switch version. */
@@ -683,7 +685,9 @@ class PackLink {
       let body = v.changelog || '';
       if (source === 'curseforge') body = await this.sources.curseforge.changelog(projectId, v.id).catch(() => '');
       const idx = list.indexOf(v);
-      out.push({ id: v.id, versionNumber: v.versionNumber, date: v.date, releaseType: v.releaseType, newer: idx < at, current: idx === at, body, bodyFormat: source === 'modrinth' ? 'markdown' : 'html' });
+      // Next to a second pack, a later version for another Minecraft version or loader is not "newer": it can't be used here.
+      const cantUse = idx < at && hasSecondPack(inst) && !fit.fits(fit.ofInstance(inst), fit.ofVersion(v));
+      out.push({ id: v.id, versionNumber: v.versionNumber, date: v.date, releaseType: v.releaseType, newer: idx < at && !cantUse, current: idx === at, ...(cantUse ? { otherSetup: fit.setup(fit.ofVersion(v)) } : {}), body, bodyFormat: source === 'modrinth' ? 'markdown' : 'html' });
     }
     return out;
   }
@@ -764,10 +768,33 @@ class PackLink {
 
   // ---- review a version change ------------------------------------------------------------
 
+  /** Why the main pack can't move to something made for `made` while the second pack is linked (that one can't change), or null. */
+  secondRefusal(inst, versionName, made) {
+    const p2 = inst.pack2;
+    const there = { loaders: [p2.loader?.type || inst.loader?.type || 'vanilla'], mcVersions: [p2.mcVersion || inst.mcVersion] };
+    if (fit.fits(there, made)) return null;
+    const main = fit.shortName(inst.pack.name);
+    const two = fit.shortName(p2.name);
+    return `${fit.cantRun(two, there, `${main} ${versionName || ''}`.trim(), made)} Unlink ${two} first, or wait until it has a version for ${fit.setup(there)}.`;
+  }
+
+  /**
+   * secondRefusal going by the site's listing alone, so nothing is downloaded to say no: { blocked, to } or null (it fits,
+   * there is no second pack, or the listing can't say).
+   */
+  async listedClash(inst, versionId) {
+    if (!hasSecondPack(inst) || String(versionId) === String(inst.pack.versionId)) return null;
+    const l = await this.modpacks.listing({ source: inst.pack.source, projectId: inst.pack.projectId, versionId }).catch(() => null);
+    const blocked = l && this.secondRefusal(inst, l.versionName, l.made);
+    return blocked ? { blocked, to: { versionId: l.versionId, versionName: l.versionName } } : null;
+  }
+
   /** Everything the review window shows for moving to `versionId` (the same version: a reinstall). */
   async preview(instId, versionId, { secondNext = null } = {}) {
     const inst = await this.instances.get(instId);
     if (!isLinkedPack(inst)) throw new Error('This instance is not linked to a modpack.');
+    const early = secondNext ? null : await this.listedClash(inst, versionId);
+    if (early) return { early: true, ...early };
     let missing = null; // why the installed version's file list can't be read
     const record = await this.storedRecord(inst); // the installed version's file list, kept at install: no zip needed
     const [cur, next] = await Promise.all([
@@ -815,6 +842,7 @@ class PackLink {
       from: { versionId: inst.pack.versionId, versionName: inst.pack.versionName, date: fromDate, mcVersion: inst.mcVersion, loader: inst.loader },
       to: { versionId: next.version.id, versionName: next.version.versionNumber, date: next.version.date, mcVersion: next.mcVersion, loader: next.loader, releaseType: next.version.releaseType },
       older: Boolean(fromDate && next.version.date && new Date(next.version.date) < new Date(fromDate)),
+      blocked: secondNext ? null : second?.blocked || null, // "Update both" says this about the two together
       relabelled,
       ...diff,
       config: await this.compareConfig(instId, cur, next, { keepUnchanged: switching }),
@@ -856,7 +884,7 @@ class PackLink {
 
   /**
    * What a main-pack version means for the second pack (null without one):
-   *   blocked  a sentence when the new version moves to another Minecraft version or loader type than the second pack's
+   *   blocked  a sentence when the new version moves to another Minecraft version or loader type than the second pack's (secondRefusal)
    *   covered  the second pack's files the main pack now ships too (the main pack's copy wins, the second pack's goes)
    *   loader   the build the instance would run on ({ loader, from, reason }, see pickLoader)
    */
@@ -865,9 +893,7 @@ class PackLink {
     const p2 = inst.pack2;
     const mc2 = p2.mcVersion || inst.mcVersion;
     const type2 = p2.loader?.type || inst.loader?.type;
-    const blocked = next.mcVersion !== mc2 || (next.loader?.type || 'vanilla') !== type2
-      ? `${next.version?.versionNumber || 'This version'} is for Minecraft ${next.mcVersion} with ${next.loader?.type || 'no loader'}, but ${p2.name} ${p2.versionName || ''} is for Minecraft ${mc2} with ${type2}. Unlink ${p2.name} first, or wait until it has a version for Minecraft ${next.mcVersion}.`.replace(/ {2,}/g, ' ')
-      : null;
+    const blocked = this.secondRefusal(inst, next.version?.versionNumber, fit.ofManifest(next));
     // (Mod ids are only known once the jars are here: the update itself also matches by mod id.)
     const covered = additionsCoveredBy(entries, next, new Set(), 'pack2').filter((rel) => !wins.has(entryKey(entries[rel]))).map((rel) => ({ rel, title: entries[rel]?.title || entries[rel]?.meta?.name || prettyName(rel) }));
     return { name: p2.name, versionName: p2.versionName || null, blocked, covered, loader: pickLoader(next.loader, p2.loader, { mainName: inst.pack.name, secondName: p2.name }) };
@@ -968,9 +994,49 @@ class PackLink {
     await fsp.copyFile(this.recordFile(instId), path.join(dir, RECORD_FILE)).catch(() => {});
     await fsp.copyFile(this.recordFile(instId, 'pack2'), path.join(dir, RECORD_FILE_2)).catch(() => {});
     await writeJson(path.join(dir, 'pack-backup.json'), { stamp, date: Date.now(), ...record, other, created });
+    await this.pruneBackups(instId);
+    return stamp;
+  }
+
+  async pruneBackups(instId) {
     const all = (await fsp.readdir(this.backupsDir(instId)).catch(() => [])).sort().reverse();
     for (const old of all.slice(PACK_BACKUPS_KEPT)) await fsp.rm(path.join(this.backupsDir(instId), old), { recursive: true, force: true });
+  }
+
+  /**
+   * The backup of a mod fix (depfix.js): only the files it replaces or adds, so undoing it leaves everything else as it is then.
+   * `record.fix`: { added: [rel], removed: [{ rel, entry }], turnedOff: [rel] }.
+   */
+  async fixBackup(instId, record) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const dir = path.join(this.backupsDir(instId), stamp);
+    const gameDir = this.instances.gameDir(instId);
+    await ensureDir(dir);
+    for (const { rel } of record.fix.removed) {
+      const from = safeJoin(gameDir, rel);
+      const to = safeJoin(path.join(dir, 'files'), rel);
+      if (!(await exists(from))) continue;
+      await ensureDir(path.dirname(to));
+      await fsp.copyFile(from, to);
+    }
+    await writeJson(path.join(dir, 'pack-backup.json'), { stamp, date: Date.now(), ...record });
+    await this.pruneBackups(instId);
     return stamp;
+  }
+
+  async undoFix(instId, dir, fix) {
+    const gameDir = this.instances.gameDir(instId);
+    for (const rel of fix.turnedOff || []) await this.content.setEnabled(instId, rel, true);
+    await this.content.removeFiles(instId, fix.added || []);
+    for (const { rel, entry } of fix.removed || []) {
+      const saved = safeJoin(path.join(dir, 'files'), rel);
+      if (!(await exists(saved))) continue;
+      const to = safeJoin(gameDir, rel);
+      await ensureDir(path.dirname(to));
+      await fsp.rm(`${to}.disabled`, { force: true });
+      await fsp.copyFile(saved, to);
+      if (entry) await this.instances.withIndex(instId, (idx) => { idx.files[rel] = { ...entry, metaSize: undefined, metaMtime: undefined }; });
+    }
   }
 
   async history(instId) {
@@ -994,6 +1060,12 @@ class PackLink {
     if (!(await exists(path.join(dir, 'pack-backup.json')))) throw new Error('That backup no longer exists.');
     const newest = (await fsp.readdir(this.backupsDir(instId)).catch(() => [])).sort().reverse()[0];
     if (newest !== stamp) throw new Error('Only the most recent modpack change can be undone. Undo that one first.');
+    const rec0 = await readJson(path.join(dir, 'pack-backup.json'), {});
+    if (rec0.action === 'fix') {
+      await this.undoFix(instId, dir, rec0.fix || {});
+      await fsp.rm(dir, { recursive: true, force: true });
+      return { restored: true };
+    }
     const gameDir = this.instances.gameDir(instId);
     for (const sub of [...Object.values(TYPE_DIR), 'config']) {
       const saved = path.join(dir, 'files', sub);
@@ -1042,6 +1114,8 @@ class PackLink {
   async applyVersion(instId, versionId, { action = 'update', exact, keepAdditions = true, keepDisabled = true, removeCovered = [], keepCovered = [], backup: made = null, secondNext = null, report = () => {} } = {}) {
     const inst = await this.instances.get(instId);
     if (!isLinkedPack(inst)) throw new Error('This instance is not linked to a modpack.');
+    const early = await this.listedClash(inst, versionId);
+    if (early) throw new Error(`${early.blocked} Nothing was changed.`);
     // Both archives first: if the new one can only be downloaded by the user, nothing is backed up or removed yet.
     // The installed version's file list says which configs the pack leaves unchanged; those keep your version.
     // (A reinstall resets everything.) `exact` is what the review showed: true promised that, false said it can't be done.

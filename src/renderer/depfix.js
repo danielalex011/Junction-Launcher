@@ -1,0 +1,230 @@
+'use strict';
+// Mods that can't start together, or look like they will crash: the check before Play (and after combining packs or templates), the review of the fix,
+// and its Undo. The checking and fixing is core/content/depfix.js.
+
+/** The line the combine reviews (template, second pack, updates) say about what happens afterwards. */
+const MODFIX_AFTER_NOTE = 'When the files are in, Junction checks that the mods fit together. If something doesn’t, you see the fix before anything is changed.';
+
+/** What mods advise against but the loader still starts. */
+function modAdvice(texts) {
+  if (!texts?.length) return null;
+  return h('details', { class: 'rv-group' }, h('summary', null, 'These start, but a mod advises against the pairing', h('span', { class: 'count' }, String(texts.length))), modLines(texts, 40));
+}
+
+function modLines(texts, open = 12) {
+  const rows = h('ul', { class: 'modfix-lines' }, texts.slice(0, open).map((t) => h('li', null, t)));
+  if (texts.length <= open) return rows;
+  return h('div', null, rows, h('details', null, h('summary', null, `${texts.length - open} more`), h('ul', { class: 'modfix-lines' }, texts.slice(open).map((t) => h('li', null, t)))));
+}
+
+/** The warnings "Start anyway" hasn't been pressed for yet. */
+const newRisks = (r) => (r.risks || []).filter((x) => !x.accepted);
+
+const rememberedHow = (x) => `${x.how === 'leave' ? 'You chose “Leave it for now”' : 'You pressed “Start anyway”'}${x.at ? ` · ${ago(x.at)}` : ''}`;
+
+/** The warnings Junction doesn't ask about before Play, each with a way to be asked again. onForgot(keys): after a reset. */
+function rememberedChoices(inst, items, { open = false, onForgot } = {}) {
+  if (!items?.length) return null;
+  let kept = [...items];
+  const count = h('span', { class: 'count' });
+  const list = h('div', { class: 'modfix-list' });
+  const all = h('button', { class: 'btn sm', type: 'button', onclick: () => forget(kept) }, icon('undo'), 'Reset all');
+  const forget = async (some) => {
+    const keys = some.map((x) => x.key);
+    try { await call('deps:forget', inst.id, keys); } catch (e) { toast(e.message, 'error'); return; }
+    kept = kept.filter((x) => !keys.includes(x.key));
+    draw();
+    onForgot?.(keys);
+  };
+  const draw = () => {
+    count.textContent = String(kept.length);
+    all.hidden = kept.length < 2;
+    list.replaceChildren(...kept.map((x) => h('div', { class: 'modfix-row modfix-kept' },
+      h('div', null, h('div', { class: 'i-title' }, x.text), h('div', { class: 'muted small' }, rememberedHow(x))),
+      h('button', { class: 'btn sm', type: 'button', onclick: () => forget([x]) }, 'Reset'))));
+    if (!kept.length) list.append(h('div', { class: 'muted small' }, 'Nothing is remembered now. Junction asks again before the next Play.'));
+  };
+  draw();
+  return h('details', { class: 'rv-group', open }, h('summary', null, 'Remembered choices', count),
+    h('div', { class: 'modfix-memory' }, h('div', { class: 'muted small' }, 'Junction doesn’t ask about these before Play until one of the mods in them is added, removed or updated.'), list, all));
+}
+
+/** Before Play: if the loader would refuse these mods, or they look like they will crash, say why. Resolves true to go on launching. */
+async function modsCheckBeforePlay(inst) {
+  const slow = setTimeout(() => toast(`Checking that ${inst.name}’s mods fit together…`, 'info', 6000), 700);
+  const r = await call('deps:check', inst.id).catch(() => null); // a check that fails never stands between you and Play
+  clearTimeout(slow);
+  if (!r) return true;
+  const risks = newRisks(r);
+  if (!r.problems.length && !risks.length) return true;
+  const sure = r.problems.length > 0;
+  return new Promise((resolve) => {
+    let answered = false;
+    const done = (v) => { answered = true; resolve(v); };
+    modal({
+      title: sure ? 'These mods won’t start together' : 'These mods may crash the game',
+      body: [
+        h('p', { style: { margin: 0, lineHeight: 1.5 } }, sure ? `Minecraft would stop with an error. This is what’s wrong in ${inst.name}:` : `Junction found this in ${inst.name}:`),
+        modLines((sure ? r.problems : risks).map((p) => p.text)),
+        sure && risks.length ? h('div', null, h('b', null, 'Also likely to cause trouble'), modLines(risks.map((p) => p.text), 6)) : null,
+        h('div', { class: 'hint' }, `“Fix…” looks for versions that fit and shows you every change before making it.${risks.length ? ' After “Start anyway”, Junction doesn’t ask about these warnings again until those mods change.' : ''}`),
+      ],
+      actions: [
+        { label: 'Cancel', class: 'ghost', onClick: () => done(false) },
+        { label: 'Start anyway', onClick: async () => { if (risks.length) await call('deps:accept', inst.id, risks.map((x) => x.key)).catch(() => {}); done(true); } },
+        { label: 'Fix…', class: 'primary', icon: 'check', onClick: () => { done(false); modFixDialog(inst); } },
+      ],
+      onClose: () => { if (!answered) resolve(false); },
+    });
+  });
+}
+
+/** After combining packs or templates: when something doesn't fit, the fix review opens right away. */
+async function afterModChange(instId) {
+  try {
+    const r = await call('deps:check', instId);
+    if (!r.problems.length && !newRisks(r).length) return;
+    await modFixDialog(await call('inst:get', instId), { afterChange: true });
+  } catch (e) { toast(`Couldn't check whether the mods fit together: ${e.message}`, 'warn', 8000); }
+}
+
+/** ⋯ → "Check that the mods fit together". */
+async function modCheckDialog(inst) {
+  let r;
+  try { r = await call('deps:check', inst.id); } catch (e) { toast(e.message, 'error'); return; }
+  if (r.problems.length || newRisks(r).length) { modFixDialog(inst); return; }
+  // Nothing new: only warnings the user has already decided about, or nothing at all. No lookups needed to show that.
+  const kept = r.remembered.length;
+  modal({
+    title: kept ? 'Nothing new to ask about' : 'The mods fit together',
+    body: [
+      h('p', { style: { margin: 0, lineHeight: 1.5 } }, kept
+        ? `Every mod in ${inst.name} has what it needs. Junction still sees ${kept === 1 ? 'a warning' : `${kept} warnings`} you decided about before.`
+        : `Every mod in ${inst.name} has what it needs, and Junction found nothing it uses that is missing.`),
+      rememberedChoices(inst, r.remembered, { open: true }),
+      modAdvice(r.advice),
+    ],
+    actions: [
+      r.undo ? { label: 'Undo the last fix', class: 'ghost', icon: 'undo', onClick: () => undoModFix(inst, r.undo) } : null,
+      kept ? { label: 'Look for a fix…', onClick: () => { modFixDialog(inst); } } : null,
+      { label: 'OK', class: 'primary' },
+    ].filter(Boolean),
+  });
+}
+
+async function undoModFix(inst, stamp) {
+  await call('pack:undo', inst.id, stamp);
+  toast(`Undid the fix: ${inst.name} has the files it had before`, 'good');
+  if (state.view === 'instance' && state.params?.id === inst.id) go('instance', state.params);
+}
+
+/** The review: what changes, what you have to pick, and what is left. Nothing is changed until "Fix". */
+async function modFixDialog(inst, { afterChange = false } = {}) {
+  toast(`Working out a fix for ${inst.name}. Follow it in Activity.`, 'info', 4000);
+  let p;
+  try { p = await call('deps:plan', inst.id); } catch (e) { toast(e.message, 'error'); return; }
+  if (!p.problems.length && !p.risks.length && !p.choices.length) { toast(`${inst.name}’s mods fit together`, 'good'); return; }
+  const picked = new Map(); // choice id -> { off: rel }, { use: id } or { leave: true }; none: not decided (after a reset)
+  const suggestion = (c) => (c.uses.length ? { use: c.uses[0].id } : { leave: true }); // a version that fits, when there is one
+  for (const c of p.choices) picked.set(c.id, c.left ? { leave: true } : suggestion(c));
+  const changing = () => p.changes.length + p.manual.length > 0 || [...picked.values()].some((x) => x.off || x.use);
+  const leaving = () => p.choices.filter((c) => c.kind === 'code' && picked.get(c.id)?.leave).map((c) => c.id); // only warnings are remembered
+  let btn = null;
+  const sync = () => {
+    if (!btn) return;
+    const only = !changing() && leaving().length > 0;
+    btn.lastChild.textContent = only ? 'Leave as is' : 'Fix';
+    btn.disabled = !only && !changing();
+  };
+  const row = (title, sub, why) => h('div', { class: 'modfix-row' },
+    h('div', { class: 'i-title' }, title),
+    h('div', { class: 'muted small' }, sub),
+    why.map((w) => h('div', { class: 'faint small' }, w)));
+  const versionText = (c) => `${c.add ? `Adds ${c.to}` : `${c.from} → ${c.to}`} · from ${packShort(c.via)}${c.beta ? ` · ${c.beta}` : ''}${c.pack ? ` · replaces ${packShort(c.pack)}’s copy` : ''}`;
+  const changes = p.changes.map((c) => row(c.title, versionText(c), c.why));
+  const manual = p.manual.map((c) => row(c.title, `${c.to} · only you can download this one from ${packShort(c.via)}; Junction shows you where and watches your Downloads folder`, c.why));
+  const choice = (c, i) => {
+    const radio = (label, sub, value) => h('label', { class: 'ps-choice' },
+      h('input', { type: 'radio', name: `modfix-${i}`, checked: JSON.stringify(picked.get(c.id)) === JSON.stringify(value), onchange: () => { picked.set(c.id, value); sync(); } }),
+      h('div', null, h('div', { class: 'i-title' }, label), sub ? h('div', { class: 'muted small' }, sub) : null));
+    let leave = 'The game won’t start while this is unsolved, so Junction keeps telling you before Play.';
+    if (c.kind === 'code') leave = c.left ? 'You chose this before. Junction doesn’t ask about it before Play.' : 'The game may crash or get stuck while loading. Junction won’t ask about it before Play again unless these mods change.';
+    return h('div', { class: 'modfix-choice' },
+      c.texts.map((t) => h('div', { class: 'i-title' }, t)),
+      c.kind === 'unsolved' || (c.kind === 'code' && !c.uses.length) ? h('div', { class: 'muted small' }, 'Junction found no version that fits. You can turn the mod off.') : null,
+      c.uses.map((u) => radio(`Change ${u.title}`, versionText(u), { use: u.id })),
+      c.options.map((o) => radio(`Turn off ${o.title}`,
+        `${packShort(o.from)}${o.also.length ? ` · also turns off ${o.also.map((a) => a.title).join(', ')}, which need${o.also.length === 1 ? 's' : ''} it` : ''}`, { off: o.rel })),
+      radio('Leave it for now', leave, { leave: true }));
+  };
+  const group = (title, rows) => (rows.length ? h('div', null, h('b', null, title), h('div', { class: 'modfix-list' }, rows)) : null);
+  const picks = h('div', { hidden: !p.choices.length });
+  const drawPicks = () => picks.replaceChildren(group(p.choices.length === 1 ? 'Your pick' : 'Your picks', p.choices.map(choice)));
+  drawPicks();
+  const memory = rememberedChoices(inst, p.remembered, { onForgot: (keys) => {
+    for (const c of p.choices) {
+      if (!c.left || !c.keys.some((k) => keys.includes(k))) continue;
+      c.left = false;
+      if (c.uses.length) picked.set(c.id, suggestion(c)); else picked.delete(c.id); // or "Leave it for now" would remember it again
+    }
+    drawPicks();
+    sync();
+  } });
+  const wrong = [...p.problems, ...p.risks];
+  const m = modal({
+    title: `Fix ${inst.name}’s mods`,
+    wide: true,
+    body: [
+      h('p', { style: { margin: 0, lineHeight: 1.5, color: 'var(--muted)' } },
+        `${afterChange ? 'The files are in, but some mods don’t fit together. ' : ''}Nothing changes until you press Fix. Every file that is replaced or turned off is backed up first, so you can undo this. Worlds and config files are not touched.`),
+      wrong.length ? h('details', { class: 'rv-group' }, h('summary', null, 'What’s wrong now', h('span', { class: 'count' }, String(wrong.length))), modLines(wrong, 40)) : null,
+      group(`Versions that change (${changes.length})`, changes),
+      group(`You download these (${manual.length})`, manual),
+      picks,
+      memory,
+      modAdvice(p.advice),
+      p.warnings.length ? h('div', { class: 'notice warn' }, icon('alert'), p.warnings.slice(0, 4).join(' ')) : null,
+    ],
+    actions: [
+      { label: 'Cancel', class: 'ghost' },
+      { label: 'Fix', class: 'primary', icon: 'check', onClick: async () => {
+        if (!changing()) {
+          const { left } = await call('deps:leave', inst.id, p.token, leaving());
+          toast(`Junction won’t ask about ${left.length === 1 ? 'that warning' : `those ${left.length} warnings`} before Play until the mods change. “Check that the mods fit together” in the ⋯ menu shows ${left.length === 1 ? 'it' : 'them'}.${p.problems.length ? ' The game still won’t start until the rest is solved.' : ''}`, 'good', 9000);
+          return;
+        }
+        const values = [...picked.values()];
+        const r = await call('deps:apply', inst.id, p.token, values.map((x) => x.off).filter(Boolean), values.map((x) => x.use).filter(Boolean), leaving());
+        modFixDone(inst, r);
+      } },
+    ],
+    backdropClose: false,
+  });
+  btn = m.el.querySelectorAll('.m-foot .btn')[1];
+  sync();
+}
+
+function modFixDone(inst, r) {
+  if (state.view === 'instance' && state.params?.id === inst.id) go('instance', state.params);
+  const done = [
+    ...r.replaced.map((c) => `${c.title}: ${c.from} → ${c.to}`),
+    ...r.added.map((c) => `Added ${c.title} ${c.to}`),
+    ...r.turnedOff.map((t) => `Turned off ${t}`),
+  ];
+  const waiting = Boolean(r.blockedSession);
+  modal({
+    title: r.remaining.length ? 'Changed, but not everything is solved' : 'Fixed',
+    body: [
+      done.length ? modLines(done, 20) : null,
+      waiting ? h('div', { class: 'notice' }, icon('info'), 'Some files still need your download. Press Continue to see them.') : null,
+      r.remaining.length ? h('div', null, h('b', null, waiting ? 'Still open until those arrive' : 'Still wrong'), modLines(r.remaining)) : null,
+      r.left.length ? h('div', null, h('b', null, 'Left as it is: not asked about before Play until these mods change'), modLines(r.left, 6)) : null,
+      h('div', { class: 'hint' }, `If something breaks, “Check that the mods fit together” in ${inst.name}’s ⋯ menu offers Undo, as does Undo here.`),
+    ],
+    actions: [
+      { label: 'Undo', class: 'ghost', icon: 'undo', onClick: () => undoModFix(inst, r.backup) },
+      { label: waiting ? 'Continue' : 'OK', class: 'primary', onClick: () => { if (waiting) blockedDialog(r.blockedSession, inst.id); } },
+    ],
+    backdropClose: false,
+  });
+}

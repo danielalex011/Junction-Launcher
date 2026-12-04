@@ -20,6 +20,7 @@ const { pickVersion } = require('../sources/choose');
 const { describeError, isRetryable } = require('../http');
 const { currentTask } = require('../taskcontext');
 const { findUnknown, entriesFromPack } = require('./vetting');
+const fit = require('./fit');
 const { safeJoin, ensureDir, pool, exists, hashFile, hashBuffer } = require('../util');
 
 // How many pack files to fetch at once. The CDNs also have their own gentler
@@ -458,6 +459,12 @@ class Modpacks {
     }
     if (!version) throw new Error('No downloadable version of this modpack was found');
     return { project, version, file: pickFile(version) };
+  }
+
+  /** What a pack version is made for, as the site lists it (see content/fit.js): { name, versionName, versionId, made }. Nothing is downloaded. */
+  async listing({ source, projectId, versionId }) {
+    const { project, version } = await this.lookupPack(source, projectId, versionId);
+    return { name: project?.title || null, versionName: version.versionNumber || null, versionId: String(version.id), made: fit.ofVersion(version) };
   }
 
   /**

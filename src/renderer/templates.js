@@ -137,7 +137,9 @@ function templateReviewDialog(plan, onConfirm, opts = {}) {
     body: [
       h('p', { style: { margin: 0, lineHeight: 1.5, color: 'var(--muted)' } },
         `${inst ? `For ${inst.name}: ` : 'For '}Minecraft ${plan.mcVersion} with ${loaderName}. Nothing ${inst ? '' : 'is created or '}installs until you press the button. Junction picks the newest version of each project, preferring full releases.${inst?.linked ? ` ${inst.packName} stays as it is: what you add goes under “Added by you”, so pack updates never touch it.` : ''}`),
+      plan.note ? h('div', { class: 'notice warn' }, icon('alert'), plan.note) : null,
       (plan.copies || []).length ? h('div', { class: 'notice' }, icon('info'), `Also copies: ${plan.copies.join(', ')}`) : null,
+      inst && plan.loader.type !== 'vanilla' ? h('div', { class: 'hint' }, MODFIX_AFTER_NOTE) : null,
       kept.length ? h('div', { class: 'notice' }, icon('info'), h('span', { title: kept.join('\n') }, `Kept ${keptWhat} version of: ${kept.slice(0, 6).join(', ')}${kept.length > 6 ? ` and ${kept.length - 6} more` : ''}`)) : null,
       group(`Will add (${adds.length})`, null, adds.map((a) => row(a, badges(a), tick(a, `Install ${a.title}`)))),
       group(`Will add, needed by other mods (${deps.length})`, 'The template does not have these, but the mods above need them to run.', deps.map((a) => row(a, badges(a), tick(a, `Install ${a.title}`), `Needed by ${a.neededBy.join(', ')}`))),
@@ -181,6 +183,7 @@ function templateInstall(inst, plan, chosen, templateId) {
       const r = await call('template:apply', inst.id, chosen, { confirmed: true, templateId, copyFiles: (plan.copies || []).length > 0 });
       templateResultReport(r, inst.name);
       if (r.blockedSession) await handleInstallResult({ blockedSession: r.blockedSession }, inst.id);
+      else await afterModChange(inst.id);
       if (state.view === 'instance' && state.params.id === inst.id) go('instance', state.params); // the page was drawn before the files arrived
     } catch (e) { toast(e.message, 'error'); }
   }, 0);

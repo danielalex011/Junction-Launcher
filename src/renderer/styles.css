@@ -30,6 +30,8 @@
   background: var(--bg);
 }
 * { box-sizing: border-box; }
+/* `hidden` always hides: .btn, .hint and others set display, which would otherwise show a hidden element. */
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
 body { -webkit-font-smoothing: antialiased; }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -571,6 +573,14 @@ kbd { background: var(--panel-3); border-radius: 4px; padding: 1px 6px; font-siz
 .pack-review { display: flex; flex-direction: column; gap: 12px; }
 .rv-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .rv-head > .ico { transform: rotate(180deg); color: var(--faint); }
+.modfix-lines { margin: 6px 0; padding: 0 12px 0 28px; font-size: 13px; line-height: 1.5; max-height: 260px; overflow-y: auto; }
+.modfix-list { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.modfix-row { padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-2); overflow-wrap: anywhere; }
+.modfix-choice { display: flex; flex-direction: column; gap: 6px; }
+.modfix-memory { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
+.modfix-memory .modfix-list { margin-top: 0; max-height: 300px; overflow-y: auto; }
+.modfix-memory > .btn { align-self: flex-start; }
+.modfix-kept { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; }
 .rv-group { border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-2); }
 .rv-group > summary { display: flex; align-items: center; gap: 8px; padding: 9px 12px; cursor: pointer; font-weight: 700; list-style: none; }
 .rv-group > summary::-webkit-details-marker { display: none; }
@@ -877,7 +887,6 @@ body.sb-compact .acct-wrap .theme-btn { width: 100%; height: 34px; }
 .upd-badge { max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
 .upd-badge.second { border-color: color-mix(in srgb, var(--combo) 45%, transparent); background: color-mix(in srgb, var(--combo) 16%, transparent); color: var(--combo); }
 .upd-badge.second:hover { background: color-mix(in srgb, var(--combo) 30%, transparent); }
-.pack-settings .ps-second .btn[hidden] { display: none; } /* .btn sets display, which would show a hidden button */
 
 /* "Update both": one review, the main pack's part first, the second pack's in the two-pack colour */
 .both-review .both-part { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); }

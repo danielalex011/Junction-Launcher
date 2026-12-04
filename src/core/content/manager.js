@@ -8,6 +8,8 @@ const { compatibleLoaders } = require('../sources');
 const { CurseForge, LOADER_TYPE } = require('../sources/curseforge');
 const { curseFingerprintFile } = require('../sources/fingerprint');
 const { readModMetadata } = require('./metadata');
+const { readJar, jarMisfit, CONNECTOR_IDS, rangeText } = require('./modreqs');
+const fit = require('./fit');
 const { matchKey, exists, hashFile, ensureDir, pool, readJson, writeJson } = require('../util');
 const { describeError, HttpError } = require('../http');
 
@@ -236,6 +238,10 @@ class ContentManager {
     } else {
       version = await this.bestVersion(source, id, inst, type);
     }
+    // A version picked by hand has to be one this instance can load at all.
+    if (version && versionId && type === 'mod' && !versionSupports(version, inst, type)) {
+      throw new Error(`${fit.cantRun(inst.name, fit.ofInstance(inst), `${project?.title || version.name} ${version.versionNumber || ''}`.trim(), fit.ofVersion(version))} Pick a version for ${fit.setup(fit.ofInstance(inst))}.`);
+    }
     if (!version) {
       const loaderName = inst.loader?.type === 'vanilla' ? 'vanilla' : inst.loader?.type;
       throw new Error(`${project?.title || 'This project'} has no version for Minecraft ${inst.mcVersion}${type === 'mod' ? ` + ${loaderName}` : ''}`);
@@ -271,7 +277,7 @@ class ContentManager {
     if (!Array.isArray(replaces) || !replaces.length) return;
     const idx = await this.instances.readIndex(instId);
     const ofProject = (e) => [e.projectId, e.packFile?.projectId].some((id) => id != null && String(id) === String(item.projectId));
-    const old = replaces.filter((r) => r !== rel && idx.files[r] && layerOf(idx.files[r]) !== 'mine' && ofProject(idx.files[r]));
+    const old = replaces.filter((r) => r !== rel && idx.files[r] && (item.replacesAny || layerOf(idx.files[r]) !== 'mine') && ofProject(idx.files[r]));
     if (!old.length) return;
     const off = await this.allOff(instId, old);
     await this.removeFiles(instId, old);
@@ -382,6 +388,7 @@ class ContentManager {
     const okLoaders = compatibleLoaders(target.loader?.type, target.mcVersion);
     const forMods = target.loader?.type && target.loader.type !== 'vanilla' ? ` + ${target.loader.type}` : '';
     const copiedRels = [];
+    let unsure = 0; // copied mods that don't say which Minecraft version they're for
     let i = 0;
     for (const rel of rels) {
       report(i++ / Math.max(1, rels.length), `Sending ${baseTitle(rel, srcIdx.files[rel])}`);
@@ -410,32 +417,38 @@ class ContentManager {
         continue;
       }
 
-      // A file that isn't linked to either site: copy it, but only if it can run on the target's loader.
+      // A file that isn't linked to either site: copy it, but only if it can run on the target's loader and Minecraft version.
+      const onPath = this.instances.contentPath(srcId, rel, true);
+      const from = (await exists(onPath)) ? onPath : this.instances.contentPath(srcId, rel, false);
+      let saysGame = false;
       if (type === 'mod') {
-        const loader = e.meta?.loader;
-        if (!loader) { out.unavailable.push({ title, reason: "can't tell which loader this file is for" }); continue; }
-        if (!okLoaders.includes(loader)) { out.unavailable.push({ title, reason: `built for ${loader}, but the target uses ${target.loader.type}` }); continue; }
+        if (!e.meta?.loader) { out.unavailable.push({ title, reason: "can't tell which loader this file is for" }); continue; }
+        const jar = (await exists(from)) ? readJar(from) : null;
+        const env = { loader: target.loader.type, mcVersion: target.mcVersion };
+        const misfit = jar ? jarMisfit(jar, env, { connector: this.hasConnector(summary) })
+          : okLoaders.includes(e.meta.loader) ? null : { kind: 'loader', loaders: [e.meta.loader] };
+        if (misfit?.kind === 'minecraft') { out.unavailable.push({ title, reason: `needs Minecraft ${rangeText(misfit.dep).replace(/^version /, '')}, but the target is on ${target.mcVersion}` }); continue; }
+        if (misfit) { out.unavailable.push({ title, reason: `built for ${misfit.loaders.join(' / ')}, but the target uses ${target.loader.type}` }); continue; }
         if (e.meta?.modId && summary.modIds.has(e.meta.modId)) { out.skipped.push({ title, reason: `already provided by ${path.basename(summary.modIds.get(e.meta.modId))}` }); continue; }
+        saysGame = Object.values(jar || {}).some((mods) => mods.some?.((m) => m.deps?.some((d) => d.modId === 'minecraft')));
       }
       const dest = this.instances.contentPath(targetId, rel);
       if ((await exists(dest)) || (await exists(`${dest}.disabled`))) { out.skipped.push({ title, reason: 'a file with this name is already there' }); continue; }
-      const onPath = this.instances.contentPath(srcId, rel, true);
-      const from = (await exists(onPath)) ? onPath : this.instances.contentPath(srcId, rel, false);
       if (!(await exists(from))) { out.unavailable.push({ title, reason: 'the file is missing' }); continue; }
       await ensureDir(path.dirname(dest));
       await fsp.copyFile(from, dest);
       copiedRels.push(rel);
+      if (type === 'mod' && !saysGame) unsure++;
       out.copied.push({ title, file: rel });
     }
     if (copiedRels.length) {
       await this.instances.withIndex(targetId, (idx) => {
         for (const rel of copiedRels) idx.files[rel] = { sides: srcIdx.files[rel]?.sides, copiedFrom: srcId, installedAt: Date.now() };
       });
-      if (copiedRels.some((r) => r.startsWith('mods/'))) {
-        const nLocal = copiedRels.filter((r) => r.startsWith('mods/')).length;
-        out.warnings.push(nLocal === 1
+      if (unsure) {
+        out.warnings.push(unsure === 1
           ? `1 local mod was copied as it is. Junction can't tell which Minecraft version it's for, so check it works on ${target.mcVersion}.`
-          : `${nLocal} local mods were copied as they are. Junction can't tell which Minecraft version they're for, so check they work on ${target.mcVersion}.`);
+          : `${unsure} local mods were copied as they are. Junction can't tell which Minecraft version they're for, so check they work on ${target.mcVersion}.`);
       }
     }
     return out;
@@ -446,17 +459,47 @@ class ContentManager {
     return findUnknown(this.sources, entriesFromPaths(filePaths));
   }
 
-  async addLocalFiles(instId, filePaths, type = 'mod') {
-    const dir = path.join(this.instances.gameDir(instId), TYPE_DIR[type]);
-    await ensureDir(dir);
-    const added = [];
-    for (const f of filePaths) {
-      const dest = path.join(dir, path.basename(f));
-      await fsp.copyFile(f, dest);
-      added.push(`${TYPE_DIR[type]}/${path.basename(f)}`);
+  /** Whether Sinytra Connector is among an instance's mods (`summary` from installedSummary). */
+  hasConnector(summary) {
+    return CONNECTOR_IDS.some((id) => summary.modIds.has(id)) || Object.keys(summary.idx.files).some((rel) => /^mods\/connector-\d/i.test(rel));
+  }
+
+  /**
+   * Files the user picked, sorted before anything is copied: mods whose own description says this instance's loader or
+   * Minecraft version could never load them are `rejected` ([{ file, why }]); the rest are `ok` (paths).
+   */
+  async screenLocalFiles(instId, filePaths, type = 'mod') {
+    if (type !== 'mod') return { ok: filePaths, rejected: [] };
+    const inst = await this.instances.get(instId);
+    const env = { loader: inst.loader?.type || 'vanilla', mcVersion: inst.mcVersion };
+    const jars = filePaths.map((file) => ({ file, jar: readJar(file) }));
+    const brings = jars.some((j) => ['neoforge', 'forge'].some((k) => j.jar?.[k]?.some((m) => CONNECTOR_IDS.includes(m.modId))));
+    const connector = brings || this.hasConnector(await this.installedSummary(instId));
+    const ok = [];
+    const rejected = [];
+    for (const { file, jar } of jars) {
+      const misfit = jarMisfit(jar, env, { connector });
+      if (misfit) rejected.push({ file: path.basename(file), why: fit.misfitText(inst, path.basename(file), misfit) });
+      else ok.push(file);
     }
-    await this.identify(instId, added);
-    return added;
+    return { ok, rejected };
+  }
+
+  /** Copies the user's own files in. Returns { added: [rel], rejected: [{ file, why }] } (see screenLocalFiles). */
+  async addLocalFiles(instId, filePaths, type = 'mod') {
+    const { ok, rejected } = await this.screenLocalFiles(instId, filePaths, type);
+    const added = [];
+    if (ok.length) {
+      const dir = path.join(this.instances.gameDir(instId), TYPE_DIR[type]);
+      await ensureDir(dir);
+      for (const f of ok) {
+        const dest = path.join(dir, path.basename(f));
+        await fsp.copyFile(f, dest);
+        added.push(`${TYPE_DIR[type]}/${path.basename(f)}`);
+      }
+      await this.identify(instId, added);
+    }
+    return { added, rejected };
   }
 
   /**

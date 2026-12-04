@@ -4,6 +4,7 @@
 const path = require('path');
 const { readJson, writeJson } = require('./util');
 const { searchAll } = require('./sources');
+const fit = require('./content/fit');
 
 const UPDATES_TTL = 4 * 60 * 60 * 1000; // re-check mod updates at most every 4 hours
 const POPULAR_TTL = 6 * 60 * 60 * 1000;
@@ -37,6 +38,11 @@ function summarizeUpdates(updates) {
   return { instances: updates.length, mods, packs: packs.length, text: parts.join(' · ') };
 }
 
+// Raised when what counts as an offered pack update changes: pack updates cached under an older rule are checked again.
+const PACK_UPDATE_RULE = 2;
+/** What Home keeps of a pack update: enough to tell later whether a two-pack instance can still use it. */
+const cachedUpdate = (u) => ({ versionId: u.versionId, versionName: u.versionName, gameVersions: u.gameVersions, loaders: u.loaders });
+
 class Home {
   constructor(ctx, instances, content, sources, packs = null, second = null) {
     this.ctx = ctx;
@@ -51,7 +57,9 @@ class Home {
 
   async read() {
     const c = await readJson(this.file, null);
-    return { updates: { checkedAt: 0, byInstance: {} }, popular: { checkedAt: 0, hits: [] }, ...(c || {}) };
+    const cache = { updates: { checkedAt: 0, byInstance: {}, rule: PACK_UPDATE_RULE }, popular: { checkedAt: 0, hits: [] }, ...(c || {}) };
+    if (cache.updates.rule !== PACK_UPDATE_RULE) cache.updates = { ...cache.updates, checkedAt: 0, packs: {}, packs2: {}, rule: PACK_UPDATE_RULE };
+    return cache;
   }
 
   /** What Home shows right now, straight from the cache (never touches the network). */
@@ -62,15 +70,17 @@ class Home {
     const packs = cache.updates.packs || {};
     const packs2 = cache.updates.packs2 || {};
     const ids = new Set([...Object.keys(cache.updates.byInstance), ...Object.keys(packs), ...Object.keys(packs2)]);
-    // Each pack's update names its pack, so a two-pack instance never mixes them up; one for a pack since changed or unlinked is dropped.
-    const packUpdate = (u, p) => (u && p && String(u.projectId ?? p.projectId) === String(p.projectId) && String(u.versionId) !== String(p.versionId)
+    // Each pack's update names its pack, so a two-pack instance never mixes them up; one for a pack since changed or unlinked is
+    // dropped, and so is one a two-pack instance can't use (cached before the second pack was linked, say).
+    const packUpdate = (u, p, inst) => (u && p && String(u.projectId ?? p.projectId) === String(p.projectId) && String(u.versionId) !== String(p.versionId)
+      && (!inst.pack2 || fit.fits(fit.ofInstance(inst), fit.ofVersion(u)))
       ? { versionId: u.versionId, versionName: u.versionName, name: p.name || null, layer: u.layer } : null);
     const updates = [...ids]
       .filter((id) => byId.has(id))
       .map((id) => ({
         instanceId: id, name: byId.get(id).name, count: cache.updates.byInstance[id] || 0, icon: byId.get(id).icon || null, iconVersion: byId.get(id).iconVersion || 0,
-        pack: packUpdate(packs[id] && { ...packs[id], layer: 'pack' }, byId.get(id).pack),
-        pack2: byId.get(id).pack ? packUpdate(packs2[id] && { ...packs2[id], layer: 'pack2' }, byId.get(id).pack2) : null,
+        pack: packUpdate(packs[id] && { ...packs[id], layer: 'pack' }, byId.get(id).pack, byId.get(id)),
+        pack2: byId.get(id).pack ? packUpdate(packs2[id] && { ...packs2[id], layer: 'pack2' }, byId.get(id).pack2, byId.get(id)) : null,
       }))
       .filter((u) => u.count > 0 || u.pack || u.pack2)
       .sort((a, b) => Boolean(b.pack || b.pack2) - Boolean(a.pack || a.pack2) || b.count - a.count || a.name.localeCompare(b.name));
@@ -97,7 +107,7 @@ class Home {
   async recordPack(instanceId, update) {
     const cache = await this.read();
     cache.updates.packs = cache.updates.packs || {};
-    if (update) cache.updates.packs[instanceId] = { versionId: update.versionId, versionName: update.versionName }; else delete cache.updates.packs[instanceId];
+    if (update) cache.updates.packs[instanceId] = cachedUpdate(update); else delete cache.updates.packs[instanceId];
     await writeJson(this.file, cache);
   }
 
@@ -105,7 +115,7 @@ class Home {
   async recordPack2(instanceId, update, projectId = null) {
     const cache = await this.read();
     cache.updates.packs2 = cache.updates.packs2 || {};
-    if (update) cache.updates.packs2[instanceId] = { versionId: update.versionId, versionName: update.versionName, projectId: projectId != null ? String(projectId) : undefined };
+    if (update) cache.updates.packs2[instanceId] = { ...cachedUpdate(update), projectId: projectId != null ? String(projectId) : undefined };
     else delete cache.updates.packs2[instanceId];
     await writeJson(this.file, cache);
   }
@@ -144,10 +154,10 @@ class Home {
           if (this.packs) {
             // Old installs get their pack labels first, so the pack's own mods aren't counted as updates.
             try { if (await this.packs.needsLabels(inst.id)) await this.packs.label(inst.id); } catch { /* counted as before */ }
-            try { const u = await this.packs.checkUpdate(inst.id); if (u) packs[inst.id] = { versionId: u.versionId, versionName: u.versionName }; } catch { /* the mod check below decides about failures */ }
+            try { const u = await this.packs.checkUpdate(inst.id); if (u) packs[inst.id] = cachedUpdate(u); } catch { /* the mod check below decides about failures */ }
           }
           if (this.second && inst.pack2) {
-            try { const u = await this.second.checkUpdate(inst.id); if (u) packs2[inst.id] = { versionId: u.versionId, versionName: u.versionName, projectId: String(inst.pack2.projectId) }; } catch { /* same */ }
+            try { const u = await this.second.checkUpdate(inst.id); if (u) packs2[inst.id] = { ...cachedUpdate(u), projectId: String(inst.pack2.projectId) }; } catch { /* same */ }
           }
           try {
             const ups = await this.content.checkUpdates(inst.id);
@@ -157,7 +167,7 @@ class Home {
           } catch { failures++; }
         }
         // If every site failed, keep the old numbers and try again next time instead of claiming "all up to date".
-        if (!list.length || failures < list.length) cache.updates = { checkedAt: Date.now(), byInstance, packs, packs2 };
+        if (!list.length || failures < list.length) cache.updates = { checkedAt: Date.now(), byInstance, packs, packs2, rule: PACK_UPDATE_RULE };
       }, { kind: 'other' });
     }
     await writeJson(this.file, cache);

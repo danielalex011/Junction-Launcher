@@ -292,6 +292,7 @@ async function memoryRangeCheck(inst) {
 async function play(inst) {
   try {
     if (!(await memoryRangeCheck(inst))) return;
+    if (!(await modsCheckBeforePlay(inst))) return;
     await call('inst:launch', inst.id);
   } catch (e) {
     if (e.code === 'NO_ACCOUNT') {

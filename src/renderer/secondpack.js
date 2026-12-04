@@ -83,6 +83,7 @@ async function convertDialog(inst, cands, onDone) {
         const r = await call('pack2:convert', inst.id, pick, { expectMoves: preview.moves.length });
         toast(`${preview.pack.name} is now the second pack: ${r.moved} ${r.moved === 1 ? 'file' : 'files'} moved into its layer`, 'good');
         onDone?.();
+        setTimeout(() => afterModChange(inst.id), 0);
         return false;
       } },
     ],
@@ -97,6 +98,7 @@ async function convertDialog(inst, cands, onDone) {
     if (!p || p.cancelled) { m.close(); return; }
     preview = p;
     if (linkBtn()) linkBtn().disabled = Boolean(p.blocked) || !p.moves.length;
+    if (p.early) { body.replaceChildren(head(), h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'), p.blocked)); return; } // nothing was downloaded
     const ps = packShort(p.pack.name);
     const ms = packShort(inst.pack.name);
     const why = { 'other version': 'another version than the pack’s', 'second copy': 'a second copy', 'not in pack': 'not in the pack' };
@@ -154,7 +156,8 @@ async function addMissingDialog(inst, onDone) {
         p.yoursKept.length ? h('div', null, icon('check', 14), `${p.yoursKept.length} ${p.yoursKept.length === 1 ? 'mod you have' : 'mods you have'} in another version: yours ${p.yoursKept.length === 1 ? 'stays' : 'stay'}.`) : null,
         p.loader ? h('div', null, icon('info', 14), `The loader changes from ${loaderText(p.loader.from)} to ${loaderText(p.loader.to)}: ${shortNames(p.loader.reason, [inst.pack.name, full])}`) : null,
         p.needsPackFile ? h('div', null, icon('info', 14), `${name}’s own pack file is read for its config and bundled files (downloaded into the cache if it isn’t there).`) : null,
-        nothing ? null : h('div', null, icon('info', 14), 'Mods, resource packs, shaders and configs are backed up first, so you can undo this.')),
+        nothing ? null : h('div', null, icon('info', 14), 'Mods, resource packs, shaders and configs are backed up first, so you can undo this.'),
+        nothing ? null : h('div', null, icon('info', 14), MODFIX_AFTER_NOTE)),
       sharedGroup(inst, p.shared),
       group('Added', p.add.map((f) => `${f.title}${f.blocked ? ' (download from CurseForge)' : ''}`), p.add.length <= 12),
       group('Config files added', p.configs),
@@ -169,6 +172,7 @@ async function addMissingDialog(inst, onDone) {
         toast(`Added ${n} ${name} ${n === 1 ? 'file' : 'files'}${r.loader ? `, now on ${loaderText(r.loader)}` : ''}`, 'good');
         await handleInstallResult({ ...r, installed: [] }, inst.id);
         onDone?.();
+        if (!r.blockedSession) setTimeout(() => afterModChange(inst.id), 0);
         return false;
       } },
     ],

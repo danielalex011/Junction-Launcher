@@ -169,7 +169,7 @@ test('convert is refused for a pack for another Minecraft version or loader type
   const s = await setup();
   await s.instances.update(s.id, { mcVersion: '26.2' });
   const p = await s.second.convertPreview(s.id, ref);
-  assert.match(p.blocked, /Ember Pack 1\.0 is for Minecraft 26\.1\.2 with fabric, but Lantern Pack is for Minecraft 26\.2/);
+  assert.match(p.blocked, /^Lantern Pack is Fabric for 26\.2, Ember Pack is Fabric for 26\.1\.2\. They can't run together\./);
   await assert.rejects(s.second.convert(s.id, ref), /has to match the main pack/);
 });
 
@@ -347,7 +347,7 @@ test('main pack version for another Minecraft version or loader type is blocked 
   const s = await converted();
   const inst = await s.instances.get(s.id);
   const check = s.packs.secondPackCheck(inst, { mcVersion: '26.2', loader: { type: 'fabric' }, version: { versionNumber: '5.0' }, files: [] }, {});
-  assert.match(check.blocked, /5\.0 is for Minecraft 26\.2 with fabric, but Ember Pack 1\.0 is for Minecraft 26\.1\.2/);
+  assert.equal(check.blocked, "Ember Pack is Fabric for 26.1.2, Lantern Pack 5.0 is Fabric for 26.2. They can't run together. Unlink Ember Pack first, or wait until it has a version for Fabric 26.1.2.");
   assert.equal(s.packs.secondPackCheck(inst, { mcVersion: '26.1.2', loader: { type: 'fabric', version: '0.18.0' }, version: {}, files: [] }, {}).loader.loader.version, '0.18.0');
   assert.equal(s.packs.secondPackCheck({ ...inst, pack2: null }, { files: [] }, {}), null);
 });
@@ -494,9 +494,9 @@ test('second pack update to another Minecraft version or loader type is refused 
   const s = await withMissing();
   const before = snapshot(s.gd);
   const p = await s.second.updatePreview(s.id, 'emb20');
-  assert.match(p.blocked, /Ember Pack 2\.0 is for Minecraft 26\.2 with fabric, but this instance is on Minecraft 26\.1\.2 with fabric, set by Lantern Pack\. The second pack can't change those/);
+  assert.match(p.blocked, /^Lantern Pack is Fabric for 26\.1\.2, Ember Pack 2\.0 is Fabric for 26\.2\. They can't run together\. The second pack can't change those: pick a version of Ember Pack for Fabric 26\.1\.2/);
   const histBefore = (await s.packs.history(s.id)).length;
-  await assert.rejects(s.second.applyVersion(s.id, 'emb20'), /is for Minecraft 26\.2.*Nothing was changed/);
+  await assert.rejects(s.second.applyVersion(s.id, 'emb20'), /Ember Pack 2\.0 is Fabric for 26\.2.*Nothing was changed/);
   assert.equal((await s.packs.history(s.id)).length, histBefore, 'no backup');
   assert.deepEqual(snapshot(s.gd), before);
   assert.equal((await s.instances.get(s.id)).pack2.versionId, 'emb10');
@@ -634,15 +634,15 @@ test('update both is blocked when either version moves Minecraft or the loader t
   const before = hashes(s.gd);
   const hist0 = (await s.packs.history(s.id)).length;
   const a = await s.second.bothPreview(s.id, 'lan50', 'emb11');
-  assert.match(a.blocked.main, /^Lantern Pack 5\.0 moves to Minecraft 26\.2 with fabric, but this instance is on Minecraft 26\.1\.2 with fabric, and Ember Pack has to stay on those\.$/);
+  assert.equal(a.blocked.main, "Ember Pack is Fabric for 26.1.2, Lantern Pack 5.0 is Fabric for 26.2. They can't run together. Ember Pack has to stay on Fabric 26.1.2.");
   assert.equal(a.blocked.second, null);
   assert.deepEqual(a.alone, { main: null, second: 'emb11' }, 'Ember Pack 1.1 can still go alone; Lantern 5.0 can\'t (Ember Pack is on 26.1.2)');
   const b = await s.second.bothPreview(s.id, 'lan420', 'emb20');
   assert.equal(b.blocked.main, null);
-  assert.match(b.blocked.second, /Ember Pack 2\.0 is for Minecraft 26\.2/);
+  assert.match(b.blocked.second, /Ember Pack 2\.0 is Fabric for 26\.2/);
   assert.deepEqual(b.alone, { main: 'lan420', second: null });
-  await assert.rejects(s.second.bothApply(s.id, 'lan50', 'emb11'), /moves to Minecraft 26\.2.*Nothing was changed\.$/);
-  await assert.rejects(s.second.bothApply(s.id, 'lan420', 'emb20'), /is for Minecraft 26\.2.*Nothing was changed\.$/);
+  await assert.rejects(s.second.bothApply(s.id, 'lan50', 'emb11'), /Lantern Pack 5\.0 is Fabric for 26\.2.*Nothing was changed\.$/);
+  await assert.rejects(s.second.bothApply(s.id, 'lan420', 'emb20'), /Ember Pack 2\.0 is Fabric for 26\.2.*Nothing was changed\.$/);
   assert.equal((await s.packs.history(s.id)).length, hist0, 'no backup');
   assert.deepEqual(hashes(s.gd), before);
   const inst = await s.instances.get(s.id);

@@ -6,6 +6,7 @@
 const crypto = require('crypto');
 const AdmZip = require('adm-zip');
 const { fabricJar, demoSkin, makePng } = require('../test/helpers');
+const combo = require('./mock-packs');
 const json = (o) => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
 const daysAgo = (d) => new Date(Date.now() - d * 864e5).toISOString();
 
@@ -232,6 +233,10 @@ const TEAM_OWNERS = { 'team-AANobbMI': 'jellysquid3', 'team-gvQqBUqZ': 'jellysqu
 module.exports = async (url, opts = {}) => {
   const skinRes = await require('./mock-skins').handle(url, opts);
   if (skinRes) return skinRes;
+  // Made-up packs for combining two packs (search "combo" under Modpacks)
+  if (url.startsWith('https://api.modrinth.com/v2/search') && url.includes('project_type%3Amodpack') && /[?&]query=combo/i.test(url)) return json({ total_hits: combo.hits().length, hits: combo.hits() });
+  const comboRes = combo.handle(url, opts);
+  if (comboRes) return comboRes;
   // Lantern Pack
   if (url === 'https://api.modrinth.com/v2/project/LANTERN') return json(lanProject);
   if (url.startsWith('https://api.modrinth.com/v2/project/LANTERN/version')) return json([lanVersion('5.0'), lanVersion('4.2.0'), lanVersion('4.1.9')]);

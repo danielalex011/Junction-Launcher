@@ -22,6 +22,7 @@ const { pickLoader, packFileOf, fileKey, fileStem, prettyName, comparePacks, add
 const { adoptable, projectKey, entryKey, sharedPairs, secondWins, shadowedRels, sharedPlan, virtualEntry } = require('./shared');
 const { safeJoin, ensureDir, exists, matchKey } = require('../util');
 const { describeError, isRetryable } = require('../http');
+const fit = require('./fit');
 const { CancelledError } = require('../taskcontext');
 
 const sha = (s) => String(s || '').toLowerCase();
@@ -79,7 +80,7 @@ class SecondPack {
     const inst = await this.instances.get(instId);
     const list = await this.sources[ref.source].versions(ref.projectId, {});
     return list
-      .filter((v) => !v.gameVersions?.length || v.gameVersions.includes(inst.mcVersion))
+      .filter((v) => fit.fits(fit.ofInstance(inst), fit.ofVersion(v)))
       .sort((a, b) => new Date(b.date) - new Date(a.date))
       .map((v) => ({ id: String(v.id), versionNumber: v.versionNumber, date: v.date, releaseType: v.releaseType }));
   }
@@ -98,10 +99,25 @@ class SecondPack {
     return { m, pack: { source: ref.source, projectId: String(ref.projectId), versionId: String(m.version?.id ?? ref.versionId), name: m.project?.title || ref.name || m.name, versionName: m.version?.versionNumber || m.versionName || null, url: m.project?.url || null, icon: webIcon(m.project?.icon) } };
   }
 
-  /** Why this pack version can't be the second pack (another Minecraft version or loader type), or null. */
-  mismatch(inst, m, pack) {
-    if (m.mcVersion === inst.mcVersion && (m.loader?.type || 'vanilla') === (inst.loader?.type || 'vanilla')) return null;
-    return `${pack.name} ${pack.versionName || ''} is for Minecraft ${m.mcVersion} with ${m.loader?.type || 'no loader'}, but ${inst.pack.name} is for Minecraft ${inst.mcVersion} with ${inst.loader?.type || 'no loader'}. A second pack has to match the main pack's Minecraft version and loader.`.replace(/ {2,}/g, ' ');
+  /** Why a pack made for `made` (see fit.js) can't be the second pack: another Minecraft version or loader type. Else null. */
+  convertRefusal(inst, name, made) {
+    if (fit.fits(fit.ofInstance(inst), made)) return null;
+    return `${fit.cantRun(fit.shortName(inst.pack.name), fit.ofInstance(inst), fit.shortName(name), made)} A second pack has to match the main pack's Minecraft version and loader.`;
+  }
+
+  mismatch(inst, m, pack) { return this.convertRefusal(inst, pack.name, fit.ofManifest(m)); }
+
+  /**
+   * convertRefusal going by the site's listing alone, so nothing has to be downloaded to say no: { blocked, pack } or null
+   * (it fits, or the listing can't say: the pack's own file list is checked once it is read).
+   */
+  async convertClash(instId, ref) {
+    const inst = await this.instances.get(instId);
+    if (!isLinkedPack(inst) || hasSecondPack(inst) || sameRef(ref, inst.pack)) return null;
+    const l = await this.modpacks.listing(ref).catch(() => null);
+    const name = l?.name || ref.name;
+    const blocked = l && this.convertRefusal(inst, name, l.made);
+    return blocked ? { blocked, pack: { source: ref.source, projectId: String(ref.projectId), versionId: l.versionId, name, versionName: l.versionName } } : null;
   }
 
   // ---- converting a template layer -----------------------------------------------------------
@@ -154,6 +170,8 @@ class SecondPack {
     if (!isLinkedPack(inst)) throw new Error('This instance is not linked to a modpack.');
     if (hasSecondPack(inst)) throw new Error(`${inst.name} already follows a second modpack.`);
     if (sameRef(ref, inst.pack)) throw new Error(`${inst.pack.name} is already the main pack.`);
+    const early = await this.convertClash(instId, ref);
+    if (early) return { early: true, ...early, moves: [], stays: [], yours: 0, mainHas: 0, missing: 0 };
     const { m, pack } = await this.manifestOf(ref);
     const entries = await this.packlink.freshEntries(instId);
     const plan = this.conversionPlan(entries, m, await this.newerThanMain(inst, entries, m));
@@ -174,6 +192,8 @@ class SecondPack {
     if (!isLinkedPack(inst)) throw new Error('This instance is not linked to a modpack.');
     if (hasSecondPack(inst)) throw new Error(`${inst.name} already follows a second modpack.`);
     if (sameRef(ref, inst.pack)) throw new Error(`${inst.pack.name} is already the main pack.`);
+    const early = await this.convertClash(instId, ref);
+    if (early) throw new Error(early.blocked);
     const { m, pack } = await this.manifestOf(ref);
     const blocked = this.mismatch(inst, m, pack);
     if (blocked) throw new Error(blocked);
@@ -399,17 +419,15 @@ class SecondPack {
 
   // ---- the second pack's own version changes (v0.2.8) ---------------------------------------------
 
-  /** Newest release of the second pack, if it is newer than the installed one (by date, like the main pack's check). */
+  /** Newest release of the second pack that fits the instance's Minecraft version and loader (it can't change those), if it is
+   *  newer than the installed one (by date, like the main pack's check). */
   async checkUpdate(instId) {
     const inst = await this.instances.get(instId);
     if (!hasSecondPack(inst)) return null;
     const p2 = inst.pack2;
-    const list = (await this.sources[p2.source].versions(p2.projectId, {})).sort((a, b) => new Date(b.date) - new Date(a.date));
-    const cur = list.find((v) => String(v.id) === String(p2.versionId));
-    const latest = list.find((v) => v.releaseType === 'release') || list[0];
-    if (!latest || String(latest.id) === String(p2.versionId)) return null;
-    if (cur && new Date(latest.date) <= new Date(cur.date)) return null;
-    return { versionId: String(latest.id), versionName: latest.versionNumber, date: latest.date, releaseType: latest.releaseType, gameVersions: latest.gameVersions || [] };
+    const latest = fit.newestUpdate(await this.sources[p2.source].versions(p2.projectId, {}), p2.versionId, fit.ofInstance(inst));
+    if (!latest) return null;
+    return { versionId: String(latest.id), versionName: latest.versionNumber, date: latest.date, releaseType: latest.releaseType, gameVersions: latest.gameVersions || [], loaders: latest.loaders || [] };
   }
 
   /** The second pack's versions, newest first, for its Change version window (all of them: the review says why one can't be used). */
@@ -419,14 +437,65 @@ class SecondPack {
     const p2 = inst.pack2;
     const list = await this.sources[p2.source].versions(p2.projectId, {});
     return list.sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 100)
-      .map((v) => ({ id: String(v.id), versionNumber: v.versionNumber, date: v.date, releaseType: v.releaseType, gameVersions: v.gameVersions, current: String(v.id) === String(p2.versionId), otherGame: Boolean(v.gameVersions?.length) && !v.gameVersions.includes(inst.mcVersion) }));
+      .map((v) => {
+        const made = fit.ofVersion(v);
+        const otherGame = Boolean(made.mcVersions.length) && !made.mcVersions.includes(inst.mcVersion);
+        const otherLoader = fit.fits(fit.ofInstance(inst), { loaders: made.loaders, mcVersions: [] }) ? null : made.loaders.map(fit.loaderName).join(' / ');
+        return { id: String(v.id), versionNumber: v.versionNumber, date: v.date, releaseType: v.releaseType, gameVersions: v.gameVersions, current: String(v.id) === String(p2.versionId), otherGame, ...(otherLoader ? { otherLoader } : {}) };
+      });
   }
 
-  /** Why a second-pack version can't be used here (another Minecraft version or loader type than the instance's), or null. */
-  versionBlocked(inst, next) {
-    const name = `${inst.pack2.name} ${next.version?.versionNumber || ''}`.trim();
-    if (next.mcVersion === inst.mcVersion && (next.loader?.type || 'vanilla') === (inst.loader?.type || 'vanilla')) return null;
-    return `${name} is for Minecraft ${next.mcVersion} with ${next.loader?.type || 'no loader'}, but this instance is on Minecraft ${inst.mcVersion} with ${inst.loader?.type || 'no loader'}, set by ${inst.pack.name}. The second pack can't change those: pick a version for Minecraft ${inst.mcVersion}, or wait until ${inst.pack.name} moves on.`;
+  /** Why the second pack can't move to a version made for `made`: it never changes the instance's Minecraft version or loader type. */
+  secondRefusal(inst, versionName, made) {
+    const here = fit.ofInstance(inst);
+    if (fit.fits(here, made)) return null;
+    const main = fit.shortName(inst.pack.name);
+    const two = fit.shortName(inst.pack2.name);
+    return `${fit.cantRun(main, here, `${two} ${versionName || ''}`.trim(), made)} The second pack can't change those: pick a version of ${two} for ${fit.setup(here)}, or wait until ${main} moves on.`;
+  }
+
+  /** Why a second-pack version can't be used here, or null. `next`: its file list. */
+  versionBlocked(inst, next) { return this.secondRefusal(inst, next.version?.versionNumber, fit.ofManifest(next)); }
+
+  /** Why the main pack can't move to a version made for `made` as part of "Update both": the second pack has to stay where the instance is. */
+  mainRefusal(inst, versionName, made) {
+    const here = fit.ofInstance(inst);
+    if (fit.fits(here, made)) return null;
+    const two = fit.shortName(inst.pack2.name);
+    return `${fit.cantRun(two, here, `${fit.shortName(inst.pack.name)} ${versionName || ''}`.trim(), made)} ${two} has to stay on ${fit.setup(here)}.`;
+  }
+
+  /** What the site lists for a version of the main ('pack') or second pack: { to: { versionId, versionName }, blocked } or null when it can't say. */
+  async listed(inst, layer, versionId) {
+    const p = layer === 'pack2' ? inst.pack2 : inst.pack;
+    const l = await this.modpacks.listing({ source: p.source, projectId: p.projectId, versionId }).catch(() => null);
+    if (!l) return null;
+    const blocked = layer === 'pack2' ? this.secondRefusal(inst, l.versionName, l.made) : this.mainRefusal(inst, l.versionName, l.made);
+    return { to: { versionId: String(versionId), versionName: l.versionName }, blocked };
+  }
+
+  /** The second pack's new version, going by the listing alone: { blocked, to } or null (it fits, or the listing can't say). */
+  async updateClash(instId, versionId) {
+    const inst = await this.instances.get(instId);
+    if (!hasSecondPack(inst) || String(versionId) === String(inst.pack2.versionId)) return null;
+    const l = await this.listed(inst, 'pack2', versionId);
+    return l?.blocked ? l : null;
+  }
+
+  /** "Update both", going by the listings alone: what bothPreview returns when one of them already can't be (nothing is downloaded), else null. */
+  async bothClash(instId, mainVersionId, secondVersionId) {
+    const inst = await this.instances.get(instId);
+    if (!hasSecondPack(inst) || String(mainVersionId) === String(inst.pack.versionId)) return null;
+    const [a, b] = await Promise.all([this.listed(inst, 'pack', mainVersionId), this.listed(inst, 'pack2', secondVersionId)]);
+    if (!a?.blocked && !b?.blocked) return null;
+    return {
+      both: true, early: true,
+      packs: { main: { name: inst.pack.name, versionName: inst.pack.versionName || null }, second: { name: inst.pack2.name, versionName: inst.pack2.versionName || null } },
+      main: { to: a?.to || { versionId: String(mainVersionId), versionName: null } },
+      second: { to: b?.to || { versionId: String(secondVersionId), versionName: null } },
+      blocked: { main: a?.blocked || null, second: b?.blocked || null },
+      alone: { main: a?.blocked ? null : String(mainVersionId), second: b?.blocked ? null : String(secondVersionId) },
+    };
   }
 
   /**
@@ -521,6 +590,8 @@ class SecondPack {
     if (!hasSecondPack(inst)) throw new Error('This instance has no second modpack.');
     const p2 = inst.pack2;
     if (String(versionId) === String(p2.versionId)) throw new Error(`${p2.name} ${p2.versionName || ''} is the version you have.`.replace(/ {2,}/g, ' '));
+    const early = mainNext ? null : await this.updateClash(instId, versionId);
+    if (early) return { early: true, layer: 'pack2', ...early };
     const [{ cur, missing }, next, mainNow] = await Promise.all([this.currentManifest(inst), this.packlink.manifestFor(p2, versionId), mainNext ? null : this.packlink.storedRecord(inst).catch(() => null)]);
     // With "Update both" the main pack's new version is what the second pack is worked out against.
     const mainRec = mainNext || mainNow;
@@ -584,6 +655,8 @@ class SecondPack {
     const inst = await this.instances.get(instId);
     if (!hasSecondPack(inst)) throw new Error('This instance has no second modpack.');
     const p2 = inst.pack2;
+    const early = made ? null : await this.updateClash(instId, versionId);
+    if (early) throw new Error(`${early.blocked} Nothing was changed.`);
     const { cur, missing } = await this.currentManifest(inst);
     if (!cur && exact === true) throw new Error(`Junction can no longer read the ${p2.versionName || 'installed'} pack file of ${p2.name}, so it can't tell which config files to keep. Nothing was changed. Open the review again.`);
     if (!cur && exact === undefined && missing && !missing.noFile && missing.retryable) throw new Error(`Couldn't read ${p2.name} ${p2.versionName || ''}: ${missing.why} Nothing was changed. Try again in a minute.`);
@@ -697,11 +770,7 @@ class SecondPack {
   }
 
   /** Why the main pack's version `m` can't be part of "Update both" (it moves the instance to another Minecraft version or loader type), or null. */
-  mainMoves(inst, m) {
-    if (m.mcVersion === inst.mcVersion && (m.loader?.type || 'vanilla') === (inst.loader?.type || 'vanilla')) return null;
-    const name = `${inst.pack.name} ${m.version?.versionNumber || ''}`.trim();
-    return `${name} moves to Minecraft ${m.mcVersion} with ${m.loader?.type || 'no loader'}, but this instance is on Minecraft ${inst.mcVersion} with ${inst.loader?.type || 'no loader'}, and ${inst.pack2.name} has to stay on those.`;
-  }
+  mainMoves(inst, m) { return this.mainRefusal(inst, m.version?.versionNumber, fit.ofManifest(m)); }
 
   /**
    * The combined review for "Update both": the main pack's own review (`main`, exactly what pack:preview shows), then the second pack's
@@ -713,6 +782,8 @@ class SecondPack {
     const inst = await this.instances.get(instId);
     if (!hasSecondPack(inst)) throw new Error('This instance has no second modpack.');
     if (String(mainVersionId) === String(inst.pack.versionId)) throw new Error(`${inst.pack.name} ${inst.pack.versionName || ''} is the version you have.`.replace(/ {2,}/g, ' '));
+    const early = await this.bothClash(instId, mainVersionId, secondVersionId);
+    if (early) return early;
     const mainNext = await this.packlink.manifestFor(inst.pack, mainVersionId);
     const secondNext = await this.packlink.manifestFor(inst.pack2, secondVersionId);
     const main = await this.packlink.preview(instId, mainVersionId, { secondNext });
@@ -740,6 +811,8 @@ class SecondPack {
     if (!hasSecondPack(inst)) throw new Error('This instance has no second modpack.');
     const p2 = inst.pack2;
     if (String(mainVersionId) === String(inst.pack.versionId) || String(secondVersionId) === String(p2.versionId)) throw new Error('One of the packs is already on that version. Nothing was changed. Open the review again.');
+    const early = await this.bothClash(instId, mainVersionId, secondVersionId);
+    if (early) throw new Error(`${early.blocked.main || early.blocked.second} Nothing was changed.`);
     // Both new versions first: if one can only be downloaded by the user, or can't go here, nothing is backed up or changed yet.
     report(0.005, `Reading ${inst.pack.name}`);
     const mainNext = await this.packlink.manifestFor(inst.pack, mainVersionId);

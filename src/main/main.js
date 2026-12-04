@@ -23,6 +23,7 @@ const { ContentManager } = require('../core/content/manager');
 const { Modpacks } = require('../core/content/modpacks');
 const { PackLink } = require('../core/content/packlink');
 const { SecondPack } = require('../core/content/secondpack');
+const { DepFix } = require('../core/content/depfix');
 const { describeUnknown, hasFindings } = require('../core/content/vetting');
 const { BlockedWatcher } = require('../core/content/blocked');
 const { exportMrpack, exportCurseForge, exportableEntries } = require('../core/content/export');
@@ -63,7 +64,7 @@ if (DEV_DATA) {
 const APP_ICON = path.join(__dirname, '..', 'renderer', IDENTITY.icon);
 let win = null;
 const bgDir = () => path.join(ctx.root, 'appearance'); // the chosen background picture (copied here)
-let ctx; let accounts; let skins; let instances; let sources; let content; let templates; let modpacks; let home; let news; let packlink; let secondpack; let errorLog;
+let ctx; let accounts; let skins; let instances; let sources; let content; let templates; let modpacks; let home; let news; let packlink; let secondpack; let depfix; let errorLog;
 const running = new Map();
 const lastHints = new Map(); // instance id -> plain-words reasons the last run failed (kept after the game closes, until the next launch)
 const blockedSessions = new Map();
@@ -383,14 +384,18 @@ function registerIpc() {
   handle('content:addFiles', async (id, type) => {
     const filters = type === 'mod' ? [{ name: 'Mods', extensions: ['jar'] }] : [{ name: 'Packs', extensions: ['zip'] }];
     const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters });
-    if (r.canceled) return [];
-    const scan = await ctx.tasks.run('Checking files', () => content.scanLocalFiles(r.filePaths), { instanceId: id }).catch(() => null);
+    if (r.canceled) return { added: [], rejected: [] };
+    // Mods this instance could never load are turned away first: "Install anyway" is only for files Junction doesn't know.
+    const { ok, rejected } = await content.screenLocalFiles(id, r.filePaths, type);
+    if (!ok.length) return { added: [], rejected };
+    const scan = await ctx.tasks.run('Checking files', () => content.scanLocalFiles(ok), { instanceId: id }).catch(() => null);
     if (hasFindings(scan)) {
       const token = crypto.randomUUID();
-      pendingAdds.set(token, { id, type, paths: r.filePaths });
-      return { confirmUnknown: describeUnknown(scan), token };
+      pendingAdds.set(token, { id, type, paths: ok });
+      return { added: [], rejected, confirmUnknown: describeUnknown(scan), token };
     }
-    return ctx.tasks.run('Adding files', () => content.addLocalFiles(id, r.filePaths, type), { instanceId: id });
+    const done = await ctx.tasks.run('Adding files', () => content.addLocalFiles(id, ok, type), { instanceId: id });
+    return { added: done.added, rejected: [...rejected, ...done.rejected] };
   });
   // The user said "Install anyway" for files picked in content:addFiles.
   handle('content:addPending', async (token) => {
@@ -501,6 +506,8 @@ function registerIpc() {
     const r = await modpacks.resolveManual(ref || {}, app.getPath('downloads'));
     return { file: r.file || null, ask: r.need ? { blockedPack: r.need } : null, used: r.file?.from === 'downloads' ? r.file.name : null };
   };
+  // A version the site lists for another loader or Minecraft version (`clash`.blocked says so) stops here, before any download.
+  const refuseEarly = (clash) => { if (clash) throw new Error(`${clash.blocked} Nothing was changed.`); };
   const packRef = (inst, versionId = inst.pack?.versionId) => ({ source: inst.pack?.source, projectId: inst.pack?.projectId, versionId });
   handle('pack:watchBlocked', async ({ source, projectId, versionId }) => {
     if (source !== 'curseforge') throw new Error('Only CurseForge files are downloaded by hand.');
@@ -624,6 +631,8 @@ function registerIpc() {
   handle('pack:changelog', async (id) => (await packlink.changelog(id)).map((v) => ({ ...v, html: v.bodyFormat === 'markdown' ? marked.parse(v.body || '', { gfm: true }) : v.body, body: undefined })));
   handle('pack:preview', async (id, versionId) => {
     const inst = await instances.get(id);
+    // A version that can't run next to the second pack is refused from its listing: nobody is asked to download it first.
+    if (await packlink.listedClash(inst, versionId)) return packlink.preview(id, versionId);
     const target = await manualPack(packRef(inst, versionId));
     if (target.ask) return target.ask;
     await manualPack(packRef(inst)).catch(() => {}); // the installed version's zip too, if it happens to be in Downloads: an exact comparison
@@ -635,6 +644,7 @@ function registerIpc() {
     const inst = await instances.get(id);
     const action = opts.action === 'reinstall' ? 'reinstall' : 'update';
     const p = inst.pack;
+    refuseEarly(await packlink.listedClash(inst, versionId));
     const zip = await manualPack(packRef(inst, versionId));
     if (zip.ask) return zip.ask;
     await manualPack(packRef(inst)).catch(() => {});
@@ -648,6 +658,7 @@ function registerIpc() {
   handle('pack:update', async (id, versionId) => {
     if (running.has(id)) throw new Error('Close the game before changing its modpack.');
     const inst = await instances.get(id);
+    refuseEarly(await packlink.listedClash(inst, versionId));
     const zip = await manualPack(packRef(inst, versionId));
     if (zip.ask) return zip.ask;
     const r = await ctx.tasks.run(`Updating ${inst.name}`, (t) => packlink.applyVersion(id, versionId, { report: t.update }), { instanceId: id, kind: 'update', icon: 'pack', heavy: true });
@@ -684,6 +695,7 @@ function registerIpc() {
   handle('pack2:convertPreview', async (id, ref) => {
     const r = cleanRef(ref);
     if (!['modrinth', 'curseforge'].includes(r.source)) throw new Error('That pack is not from Modrinth or CurseForge.');
+    if (await secondpack.convertClash(id, r)) return secondpack.convertPreview(id, r);
     const zip = await manualPack(r);
     if (zip.ask) return zip.ask;
     return ctx.tasks.run('Comparing the template with the modpack', () => secondpack.convertPreview(id, r), { instanceId: id, kind: 'other', icon: 'pack' });
@@ -717,6 +729,7 @@ function registerIpc() {
   handle('pack2:versionList', async (id) => secondpack.versionList(id));
   handle('pack2:updatePreview', async (id, versionId) => {
     const inst = await instances.get(id);
+    if (await secondpack.updateClash(id, String(versionId))) return secondpack.updatePreview(id, String(versionId));
     const target = await manualPack(pack2Ref(inst, String(versionId)));
     if (target.ask) return target.ask;
     await manualPack(pack2Ref(inst)).catch(() => {}); // the installed version's zip too, if it is in Downloads: an exact comparison
@@ -726,6 +739,7 @@ function registerIpc() {
   handle('pack2:apply', async (id, versionId, opts = {}) => {
     if (running.has(id)) throw new Error('Close the game before changing its modpack.');
     const inst = await instances.get(id);
+    refuseEarly(await secondpack.updateClash(id, String(versionId)));
     const zip = await manualPack(pack2Ref(inst, String(versionId)));
     if (zip.ask) return zip.ask;
     await manualPack(pack2Ref(inst)).catch(() => {});
@@ -747,6 +761,7 @@ function registerIpc() {
   };
   handle('pack2:bothPreview', async (id, mainVersionId, secondVersionId) => {
     const inst = await instances.get(id);
+    if (await secondpack.bothClash(id, String(mainVersionId), String(secondVersionId))) return secondpack.bothPreview(id, String(mainVersionId), String(secondVersionId));
     const zips = await bothZips(inst, mainVersionId, secondVersionId);
     if (zips.ask) return zips.ask;
     const p = await ctx.tasks.run(`Comparing ${inst.pack?.name || 'pack'} and ${inst.pack2?.name || 'second pack'} versions`, () => secondpack.bothPreview(id, String(mainVersionId), String(secondVersionId)), { instanceId: id, kind: 'other', icon: 'pack' });
@@ -755,6 +770,8 @@ function registerIpc() {
   handle('pack2:bothApply', async (id, mainVersionId, secondVersionId, opts = {}) => {
     if (running.has(id)) throw new Error('Close the game before changing its modpacks.');
     const inst = await instances.get(id);
+    const no = await secondpack.bothClash(id, String(mainVersionId), String(secondVersionId));
+    refuseEarly(no && { blocked: no.blocked.main || no.blocked.second });
     const zips = await bothZips(inst, mainVersionId, secondVersionId);
     if (zips.ask) return zips.ask;
     const p = inst.pack;
@@ -878,11 +895,37 @@ function registerIpc() {
   });
 
   // --- instance templates (the recipe of an instance: project IDs, no jar files)
+  // Mods that can't start together (library versions, missing mods, clashes, code that uses what isn't there): the check
+  // before launch, the review and the fix.
+  const strings = (list) => (Array.isArray(list) ? list : []).map(String);
+  handle('deps:check', async (id) => {
+    const r = await depfix.check(id);
+    const last = (await packlink.history(id))[0];
+    return { ...r, undo: last?.action === 'fix' ? last.stamp : null };
+  });
+  handle('deps:plan', async (id) => {
+    const inst = await instances.get(id);
+    return ctx.tasks.run(`Working out a fix for ${inst.name}`, (t) => depfix.plan(id, { report: t.update }), { instanceId: id, kind: 'other', icon: 'mod' });
+  });
+  handle('deps:accept', async (id, keys) => depfix.accept(id, strings(keys)));
+  handle('deps:forget', async (id, keys) => depfix.forget(id, Array.isArray(keys) ? strings(keys) : null));
+  handle('deps:leave', async (id, token, leave) => depfix.leave(id, { token: String(token), leave: strings(leave) }));
+  handle('deps:apply', async (id, token, off = [], use = [], leave = []) => {
+    if (running.has(id)) throw new Error('Close the game first.');
+    const inst = await instances.get(id);
+    const r = await ctx.tasks.run(`Fixing the mods of ${inst.name}`, (t) => depfix.apply(id, { token: String(token), off: strings(off), use: strings(use), leave: strings(leave), report: t.update }), { instanceId: id, kind: 'update', icon: 'mod', heavy: true });
+    return { ...r, blockedSession: startBlockedSession(id, r.blocked) };
+  });
   handle('template:list', async () => templates.list());
   handle('template:save', async (instId, opts) => templates.save(instId, opts || {}));
   handle('template:rename', async (id, name) => templates.rename(id, name));
   handle('template:delete', async (id) => templates.remove(id));
   handle('template:plan', async (id, target) => templates.plan(id, target || {})); // target: { mcVersion, loader } for a new instance, or { instanceId } for an existing one
+  // "Modpack + template": a template from a pack for another loader or Minecraft version is refused before the pack is downloaded.
+  handle('template:packClash', async (id, ref) => {
+    const l = await modpacks.listing({ source: ref?.source, projectId: ref?.projectId, versionId: ref?.versionId || null }).catch(() => null);
+    return l ? templates.clash(id, l.name || ref.title, l.made) : null;
+  });
   handle('template:apply', async (instId, chosen, opts = {}) => {
     const inst = await instances.get(instId);
     const r = await ctx.tasks.run(`Adding template to ${inst.name}`, (t) => templates.apply(instId, chosen, { confirmed: opts.confirmed === true, templateId: opts.templateId || null, copyFiles: opts.copyFiles === true, report: t.update }), { instanceId: instId, kind: 'mod', icon: 'mod', heavy: true });
@@ -1125,6 +1168,7 @@ app.whenReady().then(async () => {
   modpacks = new Modpacks(ctx, instances, content, sources);
   packlink = new PackLink(ctx, instances, content, modpacks, sources);
   secondpack = new SecondPack(ctx, instances, content, modpacks, sources, packlink, templates);
+  depfix = new DepFix(ctx, instances, content, sources, packlink);
   home = new Home(ctx, instances, content, sources, packlink, secondpack);
   // One-time catch-up for older "modpack + template" instances; runs again harmlessly (instances that have a template are skipped). Names only in the log.
   templates.backfillInstances().then((done) => { if (done.length) console.log(`Template backfill: ${done.length} instance(s): ${done.map((d) => `${d.instance} -> ${d.template}`).join('; ')}`); }).catch(() => {});

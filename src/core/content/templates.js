@@ -12,8 +12,10 @@ const { describeError } = require('../http');
 const { pickVersion } = require('../sources/choose');
 const { ITEMS } = require('./worldcopy');
 const { LOADER_NAMES } = require('../loaders');
+const fit = require('./fit');
 
 const TYPES = ['mod', 'resourcepack', 'shader'];
+const ofTemplate = (t) => ({ loaders: [t.loader?.type || 'vanilla'], mcVersions: t.mcVersion ? [t.mcVersion] : [] });
 const TYPE_LABEL = { mod: 'Mods', resourcepack: 'Resource packs', shader: 'Shaders' };
 const OPTION_FILES = ITEMS.find((i) => i.id === 'options').paths; // options.txt, optionsof.txt, optionsshaders.txt (same list "Copy worlds and settings" uses)
 
@@ -196,6 +198,42 @@ class Templates {
     await fsp.rm(this.dirOf(id), { recursive: true, force: true });
   }
 
+  // ---- what a template may go on top of ---------------------------------------------------------
+
+  /**
+   * The modpack a template is a copy of, or null for a hand-made one. Templates saved before v0.2.7 don't say: they count as a
+   * pack's when a linked instance with the same name, loader type and Minecraft version is here.
+   */
+  async packOf(t) {
+    if (t.sourcePack) return t.sourcePack;
+    const want = matchKey(t.name);
+    if (!want) return null;
+    for (const o of await this.instances.list()) {
+      if (!isLinkedPack(o) || o.mcVersion !== t.mcVersion || o.loader?.type !== t.loader?.type) continue;
+      if (matchKey(o.pack.name || '') === want || matchKey(o.name || '') === want) return o.pack;
+    }
+    return null;
+  }
+
+  /**
+   * Why a modpack's template can't go on top of something made for `made` (an instance or a pack, see fit.js): it is that pack,
+   * and a pack for another loader or Minecraft version can't run there. null when it fits, or the template is hand-made
+   * (those are looked up again, project by project).
+   */
+  async clash(templateId, name, made) {
+    const t = await this.get(templateId);
+    if (fit.fits(ofTemplate(t), made)) return null;
+    const pack = await this.packOf(t);
+    if (!pack) return null;
+    return `${fit.cantRun(fit.shortName(name), made, `the template “${t.name}” (from the modpack ${fit.shortName(pack.name)})`, ofTemplate(t))} Pick a template made for ${fit.setup(made)}.`;
+  }
+
+  /** `clash` for adding to an instance that already has a modpack or files of its own (an empty, new one has nothing to clash with). */
+  async instanceClash(inst, templateId) {
+    if (!isLinkedPack(inst) && !Object.keys((await this.instances.readIndex(inst.id)).files).length) return null;
+    return this.clash(templateId, isLinkedPack(inst) ? inst.pack.name : inst.name, fit.ofInstance(inst));
+  }
+
   /**
    * What an instance already has, for matching: [{ type, rel, title, modId, source, projectId, slug, fromPack, layer, enabled }].
    * (listContent first, so the jar metadata in content.json is up to date.)
@@ -263,6 +301,8 @@ class Templates {
     let existing = [];
     if (instanceId) {
       inst = await this.instances.get(instanceId);
+      const blocked = await this.instanceClash(inst, templateId);
+      if (blocked) throw new Error(blocked);
       mcVersion = inst.mcVersion;
       loader = { type: inst.loader?.type || 'vanilla' };
       existing = await this.haveList(instanceId);
@@ -393,8 +433,16 @@ class Templates {
     const out = items.filter((i) => i.status !== 'drop' && !(i.dependency && i.status !== 'add'));
     for (const s of t.skipped || []) out.push({ type: s.type, title: s.title, status: 'skipped', reason: `Left out when the template was saved (${s.why}).` });
     const { copies, kept } = await this.filePlan(t, instanceId);
+    // Made for something else: say so, so a half-empty list doesn't come as a surprise.
+    let note = null;
+    const here = { loaders: [loaderType], mcVersions: [mcVersion] };
+    if (!fit.fits(ofTemplate(t), here)) {
+      const was = fit.setup(ofTemplate(t));
+      const now = fit.setup(here);
+      note = `This template was saved on ${was}, ${inst ? `${inst.name} is on` : 'you are making'} ${now}. Junction looked every project up again for ${now}: what has no version there is left out.${copies.length ? ` Its settings files were written on ${was}, so some settings may not carry over.` : ''}`;
+    }
     return {
-      template: this.summary(t), mcVersion, loader: { type: loaderType }, items: out, copies, kept,
+      template: this.summary(t), mcVersion, loader: { type: loaderType }, items: out, copies, kept, note,
       instance: inst ? { id: inst.id, name: inst.name, linked, packName: linked ? inst.pack.name : null } : null,
     };
   }
@@ -436,6 +484,8 @@ class Templates {
    */
   async apply(instId, chosen, { confirmed = false, templateId = null, copyFiles = false, report = () => {} } = {}) {
     if (confirmed !== true) throw new Error('Please review the list and confirm before installing.');
+    const blocked = templateId ? await this.instanceClash(await this.instances.get(instId), templateId).catch(() => null) : null;
+    if (blocked) throw new Error(`${blocked} Nothing was added.`);
     const out = { installed: [], skipped: [], blocked: [], warnings: [], problems: [], copied: [], kept: [] };
     let from = null;
     if (templateId) { const t = await this.get(templateId).catch(() => null); if (t) from = { id: t.id, name: t.name }; }

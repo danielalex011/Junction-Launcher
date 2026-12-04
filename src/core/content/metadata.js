@@ -2,7 +2,7 @@
 // Reads the mod's own metadata from inside the jar (Fabric, Quilt, Forge,
 // NeoForge). This is how Junction spots the same mod installed twice even when
 // one copy came from Modrinth and the other from CurseForge.
-const AdmZip = require('adm-zip');
+const { openJar } = require('./jarfile');
 
 function parseLooseJson(text) {
   // fabric.mod.json files in the wild often contain raw newlines/tabs inside strings.
@@ -25,20 +25,17 @@ function parseModsToml(text) {
   return { modId: tomlValue(section, 'modId'), name: tomlValue(section, 'displayName'), version: tomlValue(section, 'version'), ...(authors ? { authors: [String(authors).split(',')[0].trim()] } : {}) };
 }
 
-function manifestVersion(zip) {
-  const mf = zip.getEntry('META-INF/MANIFEST.MF');
+function manifestVersion(read) {
+  const mf = read('META-INF/MANIFEST.MF');
   if (!mf) return undefined;
-  const m = zip.readAsText(mf).match(/^Implementation-Version:\s*(.+)$/m);
+  const m = mf.match(/^Implementation-Version:\s*(.+)$/m);
   return m ? m[1].trim() : undefined;
 }
 
 function readModMetadata(file) {
   let zip;
-  try { zip = new AdmZip(file); } catch { return null; }
-  const read = (name) => {
-    const e = zip.getEntry(name);
-    return e ? zip.readAsText(e) : null;
-  };
+  try { zip = openJar(file); } catch { return null; }
+  const read = (name) => zip.read(name)?.toString('utf8') ?? null;
   try {
     const fabric = read('fabric.mod.json');
     if (fabric) {
@@ -57,7 +54,7 @@ function readModMetadata(file) {
       const m = parseModsToml(t);
       if (!m) continue;
       let { version } = m;
-      if (!version || version.includes('${')) version = manifestVersion(zip) || version;
+      if (!version || version.includes('${')) version = manifestVersion(read) || version;
       return { loader, modId: m.modId, name: m.name || m.modId, version, ...(m.authors ? { authors: m.authors } : {}) };
     }
     const mcmod = read('mcmod.info');

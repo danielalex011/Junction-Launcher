@@ -290,6 +290,8 @@ async function newInstanceDialog(preset = {}) {
             if (!pickedPack) throw new Error('Choose a modpack first.');
             if (!templateId) throw new Error('Choose a template first.');
             const [pack, tid] = [pickedPack, templateId];
+            const no = await call('template:packClash', tid, { source: pack.source, projectId: pack.projectId, versionId: pack.versionId, title: pack.title });
+            if (no) throw new Error(no);
             setTimeout(() => packTemplateFlow(pack, tid, nameInput.value.trim()), 0); // the window closes; the install and the review carry on from here
             return;
           }

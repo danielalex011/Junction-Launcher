@@ -477,7 +477,7 @@ async function renderContentTab(inst, type, root, token) {
     updateAllBtn,
     updateBtn,
     h('button', { class: 'btn', type: 'button', onclick: async () => {
-      try { let added = await call('content:addFiles', inst.id, type); if (added?.confirmUnknown) added = (await unknownFilesDialog(added.confirmUnknown)) ? await call('content:addPending', added.token) : []; if (added?.length) { toast(`Added ${added.length} ${added.length === 1 ? 'file' : 'files'}`, 'good'); renderContentTab(inst, type, root, renderToken); } } catch (e) { toast(e.message, 'error'); }
+      try { if ((await addFilesFlow(inst, type)).length) renderContentTab(inst, type, root, renderToken); } catch (e) { toast(e.message, 'error'); }
     } }, icon('file'), 'Add files'),
     h('button', { class: 'btn primary', type: 'button', onclick: () => go('browse', { type, instanceId: inst.id }) }, icon('plus'), `Add ${type === 'mod' ? 'mods' : TYPES[type].toLowerCase()}`));
   if (linked) updateBtn.title = `Checks the files you added. ${packName}'s own files update with the pack.`;
@@ -528,6 +528,30 @@ async function renderContentTab(inst, type, root, token) {
       if (!stale(token) && document.body.contains(listBox)) renderList();
     }).catch(() => {});
   }
+}
+
+/** ⋯ "Add files": picks, asks about unknown files, and says which mods this instance could never load. Resolves what was added. */
+async function addFilesFlow(inst, type) {
+  const r = await call('content:addFiles', inst.id, type);
+  let added = r.added;
+  let refused = r.rejected;
+  if (r.confirmUnknown && (await unknownFilesDialog(r.confirmUnknown))) {
+    const p = await call('content:addPending', r.token);
+    added = p.added;
+    refused = [...refused, ...p.rejected];
+  }
+  if (added.length) toast(`Added ${added.length} ${added.length === 1 ? 'file' : 'files'}`, 'good');
+  if (refused.length) {
+    modal({
+      title: refused.length === 1 ? 'That mod can’t run here' : `${refused.length} mods can’t run here`,
+      body: [
+        h('ul', { class: 'modfix-lines' }, refused.map((x) => h('li', null, x.why))),
+        h('div', { class: 'hint' }, `Not added. Get the version made for ${LOADER[inst.loader?.type] || 'Vanilla'} ${inst.mcVersion}.`),
+      ],
+      actions: [{ label: 'OK', class: 'primary' }],
+    });
+  }
+  return added;
 }
 
 // ----- send to another instance
