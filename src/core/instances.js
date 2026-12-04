@@ -27,8 +27,8 @@ function hasSecondPack(inst) {
 
 /**
  * Which layer a content.json entry (or a listContent item) belongs to: 'pack' (the main linked modpack's own file),
- * 'pack2' (the second linked modpack's own file) or 'mine' (added by you, from a template too). The main pack wins:
- * a file both packs ship is the main pack's.
+ * 'pack2' (the second linked modpack's own file) or 'mine' (added by you, from a template too). A mod both packs ship
+ * is in the layer of the pack whose copy is used (the newer one, see content/shared.js); the same file is the main pack's.
  */
 function layerOf(entry) {
   if (entry?.fromPack) return 'pack';

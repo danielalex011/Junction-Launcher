@@ -586,6 +586,14 @@ kbd { background: var(--panel-3); border-radius: 4px; padding: 1px 6px; font-siz
 .rv-cfg { max-height: 200px; overflow-y: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
 .rv-cfg > div { display: flex; align-items: center; gap: 8px; }
 .rv-cfg code { color: var(--muted); overflow-wrap: anywhere; }
+.rv-notused { color: var(--warn); }
+.rv-shared-list { max-height: 260px; overflow-y: auto; padding: 4px 12px 8px; }
+.rv-shared-row { padding: 6px 0; border-bottom: 1px solid var(--border); }
+.rv-shared-row:last-child { border-bottom: 0; }
+.rv-shared-top { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.rv-shared-top b { min-width: 0; font-size: 13px; }
+.rv-shared-top .badge { flex: none; }
+.rv-shared-top .badge.second { color: var(--combo); border-color: var(--combo); }
 .rv-keep { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); padding: 2px 2px 0; }
 .rv-keep > div { display: flex; gap: 8px; align-items: flex-start; }
 .rv-keep .ico { color: var(--good); margin-top: 2px; }

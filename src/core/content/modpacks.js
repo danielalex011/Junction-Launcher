@@ -7,7 +7,7 @@ const path = require('path');
 const AdmZip = require('adm-zip');
 const { TYPE_DIR, CONTENT_EXT, layerOf } = require('../instances');
 
-/** The content.json fields that put a file in a pack's layer: the main pack ('pack') or the second one ('pack2'). The main pack wins a file both ship. */
+/** The content.json fields that put a file in a pack's layer: the main pack ('pack') or the second one ('pack2'). The main pack wins a config or override file both ship (mods: see shared.js). */
 function layerMark(layer = 'pack') {
   return layer === 'pack2' ? { fromPack: false, fromPack2: true } : { fromPack: true, fromPack2: undefined };
 }
@@ -179,11 +179,12 @@ class Modpacks {
     await this.content.removeFiles(instId, packFiles);
   }
 
-  async installFile(zipPath, { name, icon, pack, instanceId, keepFiles = null, report = () => {} } = {}) {
+  /** `skipFiles`: pack files (rel) not to fetch: the second pack's newer copy of the same mod stands in for them. */
+  async installFile(zipPath, { name, icon, pack, instanceId, keepFiles = null, skipFiles = null, report = () => {} } = {}) {
     const zip = new AdmZip(zipPath);
     const fmt = detectPackFormat(zip);
-    if (fmt === 'mrpack') return this.installMrpack(zip, { name, icon, pack, instanceId, keepFiles, report });
-    if (fmt === 'curseforge') return this.installCurseForge(zip, { name, icon, pack, instanceId, keepFiles, report });
+    if (fmt === 'mrpack') return this.installMrpack(zip, { name, icon, pack, instanceId, keepFiles, skipFiles, report });
+    if (fmt === 'curseforge') return this.installCurseForge(zip, { name, icon, pack, instanceId, keepFiles, skipFiles, report });
     throw new Error('This file is not a Modrinth (.mrpack) or CurseForge modpack.');
   }
 
@@ -358,7 +359,7 @@ class Modpacks {
     return out;
   }
 
-  async installMrpack(zip, { name, icon, pack, instanceId, keepFiles, report }) {
+  async installMrpack(zip, { name, icon, pack, instanceId, keepFiles, skipFiles, report }) {
     const index = JSON.parse(zip.readAsText('modrinth.index.json'));
     if (index.game !== 'minecraft') throw new Error('Not a Minecraft modpack');
     const deps = index.dependencies || {};
@@ -369,7 +370,7 @@ class Modpacks {
     await fsp.rm(this.keptDir(inst.id), { recursive: true, force: true }); // a Modrinth pack has no blocked files to put back
     const gameDir = this.instances.gameDir(inst.id);
     const warnings = [];
-    const files = this.mrpackFiles(index, gameDir, warnings);
+    const files = this.mrpackFiles(index, gameDir, warnings).filter((f) => !skipFiles?.has(normRel(f.path)));
     const errors = await this.downloadAll(files, (f) => this.fetchFirst(f.downloads, safeJoin(gameDir, f.path), { sha1: f.hashes?.sha1, sha512: f.hashes?.sha512, size: f.fileSize }),
       (done, total) => report(0.1 + 0.7 * (done / Math.max(1, total)), `Downloading pack files ${done}/${total}`));
     const failedFiles = new Set(errors.map((e) => e.item));
@@ -413,7 +414,7 @@ class Modpacks {
     return { jobs, blocked, warnings };
   }
 
-  async installCurseForge(zip, { name, icon, pack, instanceId, keepFiles, report }) {
+  async installCurseForge(zip, { name, icon, pack, instanceId, keepFiles, skipFiles, report }) {
     const manifest = JSON.parse(zip.readAsText('manifest.json'));
     const mc = manifest.minecraft?.version;
     const loaderEntry = (manifest.minecraft?.modLoaders || []).find((l) => l.primary) || manifest.minecraft?.modLoaders?.[0];
@@ -427,7 +428,9 @@ class Modpacks {
       pack: { ...(pack || { source: 'file', name: manifest.name, versionName: manifest.version }), ...(Number(manifest.recommendedRam) > 0 ? { recommendedRamMB: Math.round(Number(manifest.recommendedRam)) } : {}) },
     });
     const gameDir = this.instances.gameDir(inst.id);
-    const { jobs, blocked: allBlocked, warnings } = await this.resolveCurseForge(manifest, gameDir, report);
+    const resolved = await this.resolveCurseForge(manifest, gameDir, report);
+    const wanted = (list) => list.filter((j) => !skipFiles?.has(j.rel));
+    const [jobs, allBlocked, warnings] = [wanted(resolved.jobs), wanted(resolved.blocked), resolved.warnings];
     // An update: the blocked files you already have from the old version stay, so only new ones need a manual download.
     const blocked = instanceId ? await this.putBackBlocked(inst.id, allBlocked) : allBlocked;
     const errors = await this.downloadAll(jobs, (j) => this.ctx.http.download(j.url, j.dest, { sha1: j.sha1, size: j.size }),
@@ -568,7 +571,7 @@ class Modpacks {
   }
 
   /** Install a pack picked in Browse, or update an existing instance to another version of it. */
-  async installFromSource({ source, projectId, versionId, instanceId, name = null, keepFiles = null, report = () => {} }) {
+  async installFromSource({ source, projectId, versionId, instanceId, name = null, keepFiles = null, skipFiles = null, report = () => {} }) {
     const { project, version, file } = await this.lookupPack(source, projectId, versionId);
     const local = file.url ? null : await this.cachedArchive(source, version.id, file);
     if (!file.url && !local) throw new PackBlockedError(blockedInfo(source, project, version, file));
@@ -579,6 +582,7 @@ class Modpacks {
       icon: project.icon,
       instanceId,
       keepFiles,
+      skipFiles,
       pack: { source, projectId, versionId: version.id, name: project.title, versionName: version.versionNumber, url: project.url },
       report,
     });
@@ -658,6 +662,7 @@ class Modpacks {
         rel: r.path, dest: safeJoin(gameDir, r.path), url: r.urls[0], sha1: r.hashes?.sha1, ...r.cf,
       })), layer);
       if (layer === 'pack2') await this.markPack2Files(instId, mine);
+      for (const r of mine) await this.content.replaceCopies(instId, r.path, { projectId: r.cf?.projectId ?? r.packFile?.projectId }, r.replaces);
       await this.recordFailures(instId, records.filter((r) => (r.layer || 'pack') === layer && stillFailed.has(r.path)).map((r) => ({ ...r, error: describeError(stillFailed.get(r.path)), at: Date.now() })), layer);
     }
     report(1, 'Done');
@@ -712,11 +717,15 @@ class Modpacks {
     return restored;
   }
 
+  /** Main-pack files a repair must leave out: the second pack's newer copy of the same mod is here (see shared.js). */
+  async shadowedBy(inst) { return this.packlink ? this.packlink.shadowed(inst.id) : new Set(); }
+
   async repairMrpack(zip, inst, report) {
     const index = JSON.parse(zip.readAsText('modrinth.index.json'));
     const gameDir = this.instances.gameDir(inst.id);
     const warnings = [];
-    const files = this.mrpackFiles(index, gameDir, warnings);
+    const stoodIn = await this.shadowedBy(inst);
+    const files = this.mrpackFiles(index, gameDir, warnings).filter((f) => !stoodIn.has(normRel(f.path)));
     const states = new Map();
     let checked = 0;
     report(0.1, `Checking ${files.length} files`);
@@ -746,7 +755,9 @@ class Modpacks {
       throw new Error('Repairing a CurseForge pack needs your CurseForge API key. Add it in Settings.');
     }
     const gameDir = this.instances.gameDir(inst.id);
-    const { jobs, blocked: allBlocked, warnings } = await this.resolveCurseForge(manifest, gameDir, report);
+    const resolved = await this.resolveCurseForge(manifest, gameDir, report);
+    const stoodIn = await this.shadowedBy(inst);
+    const [jobs, allBlocked, warnings] = [resolved.jobs.filter((j) => !stoodIn.has(j.rel)), resolved.blocked.filter((j) => !stoodIn.has(j.rel)), resolved.warnings];
     const states = new Map();
     let checked = 0;
     const all = [...jobs, ...allBlocked];

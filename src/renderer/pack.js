@@ -203,7 +203,7 @@ async function switchVersionDialog(inst, layer = 'pack') {
   const m = modal({
     title: `Switch ${P.name} version`,
     body: [h('p', { style: { margin: 0, color: 'var(--muted)', lineHeight: 1.5 } }, two
-      ? `Pick a version. Only ${packShort(P.name)}'s own files change, and nothing changes until you have reviewed what it adds, removes and updates. ${packShort(inst.pack.name)} keeps deciding the Minecraft version and the loader.`
+      ? `Pick a version. ${packShort(P.name)}'s own files change (and which copy is used of a mod both packs ship), and nothing changes until you have reviewed what it adds, removes and updates. ${packShort(inst.pack.name)} keeps deciding the Minecraft version and the loader.`
       : 'Pick a version. Nothing changes until you have reviewed what it adds, removes and updates.'), box],
     actions: [
       { label: 'Cancel', class: 'ghost' },
@@ -337,9 +337,15 @@ function packReviewBody(inst, p, { two = false, combined = false, running = fals
   const mainShort = packShort(inst.pack.name);
   const older = p.older;
   const words = packReviewWords(older);
+  // A row whose version isn't the one that ends up in the game: the other pack ships a newer copy of that mod.
+  const notUsed = (r) => {
+    if (r.usesSecond) return `${packShort(inst.pack2.name)}’s ${r.usesSecond === true ? 'copy' : r.usesSecond} is newer and is used instead`;
+    if (r.usesMain) return `${mainShort}’s ${r.usesMain} is newer and is used instead`;
+    return r.keptBySecond ? `The mod stays: ${packShort(inst.pack2.name)} ships it too` : null;
+  };
   const modRow = (r, kind) => h('div', { class: `item rv-row ${kind}` },
     avatar({ icon: r.icon, title: r.title }, 'xs'),
-    h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis', title: r.title }, r.title), h('div', { class: 'i-file ellipsis' }, TYPES[r.type] || '')),
+    h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis', title: r.title }, r.title), h('div', { class: `i-file ellipsis${notUsed(r) ? ' rv-notused' : ''}`, title: notUsed(r) || '' }, notUsed(r) || TYPES[r.type] || '')),
     kind === 'upd' && r.sameName ? h('div', { class: 'rv-ver ellipsis', title: `${r.toVersionName}: same file name, new contents` }, h('b', null, r.toVersionName), h('span', { class: 'faint' }, ' (new contents)'))
       : kind === 'upd' ? h('div', { class: 'rv-ver ellipsis', title: `${r.fromVersionName} → ${r.toVersionName}` }, h('span', { class: 'faint' }, r.fromVersionName || '?'), ' → ', h('b', null, r.toVersionName || '?'))
       : h('div', { class: 'rv-ver ellipsis' }, r.toVersionName || ''));
@@ -379,7 +385,7 @@ function packReviewBody(inst, p, { two = false, combined = false, running = fals
     p.missing?.pageUrl ? h('button', { class: 'btn ghost sm', type: 'button', onclick: () => call('shell:open', p.missing.pageUrl) }, icon('external', 13), 'Open on CurseForge') : null);
   // The second pack never changes Minecraft or the loader type (p.blocked says why); its loader build is a line of its own.
   const gameChange = !two && (p.to.mcVersion !== p.from.mcVersion || p.to.loader?.type !== p.from.loader?.type || p.to.loader?.version !== p.from.loader?.version);
-  const mainHas = (n) => `${n} ${n === 1 ? 'file' : 'files'} ${mainShort} also ships: the main pack's copy is used`;
+  const mainHas = (n) => `${n} ${n === 1 ? 'file' : 'files'} ${mainShort} also ships in the same or a newer version: ${mainShort}'s copy is used`;
   const nodes = [
     h('div', { class: 'rv-head' },
       h('span', { class: 'vpill' }, p.from.versionName || '?'), icon('arrowLeft', 14), h('span', { class: `vpill ${older ? '' : 'new'}` }, p.to.versionName), releaseBadge(p.to.releaseType),
@@ -393,6 +399,7 @@ function packReviewBody(inst, p, { two = false, combined = false, running = fals
     group('Added by the pack', 'add', p.added, (r) => modRow(r, 'add')),
     group('Removed by the pack', 'del', p.removed, (r) => modRow(r, 'del')),
     dupeGroup,
+    sharedGroup(inst, p.shared),
     two && p.mainCovers?.length ? h('details', { class: 'rv-group' },
       h('summary', null, h('span', { class: 'rv-dot cfg' }), `Not added: ${mainShort} has it`, h('span', { class: 'count' }, String(p.mainCovers.length))),
       h('div', { class: 'rv-cfg' }, p.mainCovers.map((t) => h('div', null, t)))) : null,
@@ -403,11 +410,13 @@ function packReviewBody(inst, p, { two = false, combined = false, running = fals
       h('summary', null, h('span', { class: 'rv-dot cfg' }), 'Config files', h('span', { class: 'count' }, String(cfg.length)), p.config.same ? h('span', { class: 'muted small' }, `${p.config.same} unchanged`) : null),
       h('div', { class: 'rv-cfg' }, cfg.map(([k, cls, r]) => h('div', null, h('span', { class: `badge plain ${cls}` }, k), h('code', null, r))))) : null,
     h('div', { class: 'rv-keep' },
-      two && combined ? h('div', { class: 'rv-additions' }, icon('check', 14), `This part only changes ${short}'s own files.${p.keptAdditions ? ' The files you added yourself are not touched.' : ''}`)
+      two && p.shared?.some((r) => r.switches) ? h('div', { class: 'rv-additions' }, icon('check', 14), `Apart from the mods both packs ship (listed above), only ${short}'s own files change.${p.keptAdditions ? ' The files you added yourself are not touched.' : ''}`)
+        : two && combined ? h('div', { class: 'rv-additions' }, icon('check', 14), `This part only changes ${short}'s own files.${p.keptAdditions ? ' The files you added yourself are not touched.' : ''}`)
         : two ? h('div', { class: 'rv-additions' }, icon('check', 14), `Only ${short}'s own files change. ${mainShort}'s files${p.keptAdditions ? ' and the files you added yourself' : ''} are not touched.`)
         : h('div', { class: 'rv-additions' }, icon('check', 14), additionsLine(p.keptAdditions, p.covered.length)),
       two && p.blockedFiles?.length ? h('div', { class: 'warn' }, icon('alert', 14), `${p.blockedFiles.length} new ${p.blockedFiles.length === 1 ? 'file' : 'files'} can only be downloaded from CurseForge by you. Junction shows you which and watches your Downloads folder.`) : null,
-      two && p.mainTakes?.length ? h('div', null, icon('info', 14), `${p.mainTakes.length === 1 ? `${p.mainTakes[0]} goes from ${short}'s layer` : `${p.mainTakes.length} of ${short}'s files go from its layer`}: the new ${mainShort} ships ${p.mainTakes.length === 1 ? 'it' : 'them'} too, and its copy wins${p.mainTakes.length > 1 ? ` (${p.mainTakes.slice(0, 4).join(', ')}${p.mainTakes.length > 4 ? '…' : ''})` : ''}.`) : null,
+      two && p.mainTakes?.length ? h('div', null, icon('info', 14), `${p.mainTakes.length === 1 ? `${p.mainTakes[0]} goes from ${short}'s layer` : `${p.mainTakes.length} of ${short}'s files go from its layer`}: the new ${mainShort} ships ${p.mainTakes.length === 1 ? 'it' : 'them'} too, in the same or a newer version${p.mainTakes.length > 1 ? ` (${p.mainTakes.slice(0, 4).join(', ')}${p.mainTakes.length > 4 ? '…' : ''})` : ''}.`) : null,
+      two && p.mainReturns?.length ? h('div', null, icon('info', 14), `${mainShort}'s own copy of ${p.mainReturns.slice(0, 4).join(', ')}${p.mainReturns.length > 4 ? ` and ${p.mainReturns.length - 4} more` : ''} is put back: ${short}'s copy goes.`) : null,
       two && p.mainConfigs ? h('div', null, icon('check', 14), `${p.mainConfigs} config ${p.mainConfigs === 1 ? 'file' : 'files'} ${mainShort} also ships: the main pack's version stays.`) : null,
       two && p.mainCovers?.length ? h('div', null, icon('check', 14), `${mainHas(p.mainCovers.length)}.`) : null,
       two && (p.notAdded?.length || p.notAddedConfigs) ? h('div', null, icon('info', 14), `${missingText({ files: p.notAdded?.length || 0, configs: p.notAddedConfigs || 0 })} of ${short} that ${(p.notAdded?.length || 0) + (p.notAddedConfigs || 0) === 1 ? "isn't" : "aren't"} here now ${(p.notAdded?.length || 0) + (p.notAddedConfigs || 0) === 1 ? 'stays' : 'stay'} out. "Add missing files" on the Settings tab adds them, with its own review.`) : null,
@@ -416,8 +425,9 @@ function packReviewBody(inst, p, { two = false, combined = false, running = fals
         ? "1 config file that differs on this computer stays as it is: the pack didn't change it between these versions."
         : `${p.config.kept.length} config files that differ on this computer stay as they are: the pack didn't change them between these versions.`) : null,
       p.keptDisabled.length ? h('div', null, icon('check', 14), `${p.keptDisabled.length === 1 ? `1 ${two ? short : 'pack'} mod you turned off stays off` : `${p.keptDisabled.length} ${two ? short : 'pack'} mods you turned off stay off`}: ${p.keptDisabled.slice(0, 4).join(', ')}${p.keptDisabled.length > 4 ? '…' : ''}`) : null,
-      ...(p.replacedChanged || []).map((c) => h('div', { class: 'warn' }, icon('alert', 14), c.replaced
-        ? `${c.title}: your changed file is replaced with the pack's version.`
+      ...(p.replacedChanged || []).map((c) => h('div', { class: 'warn' }, icon('alert', 14), c.by
+        ? `${c.title}: your changed file is replaced with ${packShort(c.by)}'s copy, the newer of the two packs'.`
+        : c.replaced ? `${c.title}: your changed file is replaced with the pack's version.`
         : `${c.title}: your changed file is removed, because ${p.to.versionName} no longer includes it.`)),
       combined ? null : h('div', null, icon('info', 14), 'Mods, resource packs, shaders, configs and every other file the pack overwrites are backed up first, so you can undo this.')),
     running && !combined ? h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'), 'Minecraft is running from this instance. Close the game first.') : null];
@@ -511,7 +521,7 @@ async function bothReviewDialog(inst, targets) {
       running ? h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'), 'Minecraft is running from this instance. Close the game first.') : null,
       p.loader ? h('div', { class: 'notice info', style: { margin: 0 } }, icon('info'), `After both updates the loader is ${LOADER[p.loader.to?.type] || p.loader.to?.type} ${p.loader.to?.version || ''} (now ${LOADER[p.loader.from?.type] || p.loader.from?.type} ${p.loader.from?.version || ''}): ${shortNames(p.loader.reason, names)}`) : null,
       part(1, inst.pack.name, false, p.main, main.nodes, null),
-      part(2, inst.pack2.name, true, p.second, second.nodes, `Worked out against ${ms} ${p.main.to.versionName}: anything ${ms} ships is left to it.`),
+      part(2, inst.pack2.name, true, p.second, second.nodes, `Worked out against ${ms} ${p.main.to.versionName}: where both ship a mod, the newer copy of the two is used.`),
       h('div', { class: 'rv-keep' },
         h('div', null, icon('info', 14), 'One backup of both packs’ mods, resource packs, shaders, configs and every other file they overwrite is made first, so one Undo puts both back.'),
         h('div', null, icon('info', 14), `${ms} is updated first, then ${ss}. If either part fails, both packs are put back as they were.`)));

@@ -254,6 +254,30 @@ class ContentManager {
     });
   }
 
+  /** Whether every one of these files is here and turned off. */
+  async allOff(instId, rels) {
+    if (!rels?.length) return false;
+    for (const rel of rels) {
+      if ((await exists(this.instances.contentPath(instId, rel, true))) || !(await exists(this.instances.contentPath(instId, rel, false)))) return false;
+    }
+    return true;
+  }
+
+  /**
+   * A newer copy of a pack mod (`item`, now at `rel`) arrived after all (Retry, or your own download): the older copies it
+   * was to replace go. Only pack files of the same project are removed. A mod that was turned off stays off.
+   */
+  async replaceCopies(instId, rel, item, replaces) {
+    if (!Array.isArray(replaces) || !replaces.length) return;
+    const idx = await this.instances.readIndex(instId);
+    const ofProject = (e) => [e.projectId, e.packFile?.projectId].some((id) => id != null && String(id) === String(item.projectId));
+    const old = replaces.filter((r) => r !== rel && idx.files[r] && layerOf(idx.files[r]) !== 'mine' && ofProject(idx.files[r]));
+    if (!old.length) return;
+    const off = await this.allOff(instId, old);
+    await this.removeFiles(instId, old);
+    if (off) await this.setEnabled(instId, rel, false);
+  }
+
   async setEnabled(instId, rel, enabled) {
     const on = this.instances.contentPath(instId, rel, true);
     const off = this.instances.contentPath(instId, rel, false);
@@ -847,6 +871,7 @@ class ContentManager {
         ...(layer !== 'mine' ? { packFile: { rel: blockedItem.rel, sha1: blockedItem.sha1 || null, sha512: null, size: blockedItem.size || null, urls: [], override: false, source: blockedItem.source, projectId: blockedItem.projectId, versionId: blockedItem.versionId } } : {}),
       };
     });
+    await this.replaceCopies(instId, blockedItem.rel, blockedItem, blockedItem.replaces);
   }
 }
 

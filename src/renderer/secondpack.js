@@ -11,6 +11,36 @@ function missingText({ files = 0, configs = 0 } = {}) {
   return [f, c].filter(Boolean).join(' and ');
 }
 
+/**
+ * The "Mods both packs ship" part of a review (rows from the core, see sharedPlan): whose copy of each mod is used and why.
+ * The ones whose copy in use changes come first; the section is open when there are any.
+ */
+function sharedGroup(inst, rows) {
+  if (!rows?.length || !inst.pack2) return null;
+  const names = { pack: packShort(inst.pack.name), pack2: packShort(inst.pack2.name) };
+  const other = (r) => names[r.use === 'pack2' ? 'pack' : 'pack2'];
+  const changing = rows.filter((r) => r.switches);
+  const fromSecond = rows.filter((r) => r.use === 'pack2' && r.state !== 'yours' && r.state !== 'changed').length;
+  const line = (r) => {
+    if (r.state === 'yours') return { badge: 'Yours stays', cls: 'plain', text: `You added your own copy. ${names[r.use]}’s ${r.usedVersion} is the newer of the two packs’.` };
+    if (r.state === 'changed') return { badge: 'Your change stays', cls: 'warn', text: `You changed this file yourself. ${names[r.use]}’s ${r.usedVersion} is the newer of the two packs’.` };
+    return {
+      badge: `newer in ${names[r.use]}`, cls: r.use === 'pack2' ? 'second' : 'good',
+      text: `${names[r.use]}’s ${r.usedVersion} is used; ${other(r)} ships ${r.otherVersion}.${r.switches ? (r.blocked ? ' Only you can download it: the copy here stays until you do.' : ' Changes from the copy here now.') : ''}`,
+    };
+  };
+  const sorted = [...changing, ...rows.filter((r) => !r.switches)];
+  return h('details', { class: 'rv-group rv-shared', open: changing.length > 0 },
+    h('summary', null, h('span', { class: 'rv-dot upd' }), 'Mods both packs ship', h('span', { class: 'count' }, String(rows.length)),
+      h('span', { class: 'muted small' }, `${fromSecond} from ${names.pack2}${changing.length ? ` · ${changing.length} ${changing.length === 1 ? 'changes' : 'change'}` : ''}`)),
+    h('div', { class: 'rv-shared-list' }, sorted.map((r) => {
+      const l = line(r);
+      return h('div', { class: 'rv-shared-row' },
+        h('div', { class: 'rv-shared-top' }, h('b', { class: 'ellipsis', title: r.title }, r.title), h('span', { class: `badge plain ${l.cls}` }, l.badge)),
+        h('div', { class: 'muted small' }, l.text));
+    })));
+}
+
 /** Content → Mods of a "pack + template" instance: a quiet offer when the template's own pack can be found. Fills in later. */
 function convertBanner(inst, onDone) {
   const slot = h('div');
@@ -86,7 +116,7 @@ async function convertDialog(inst, cands, onDone) {
       group('Stays “Added by you”', p.stays.map((x) => `${x.title} (${why[x.why] || x.why})`)));
   };
   const head = () => h('div', { class: 'pack2-pick' },
-    h('p', { style: { margin: 0 } }, `${inst.pack.name} stays the main pack: it sets Minecraft ${inst.mcVersion} and the loader, and wins wherever both packs have a file.`),
+    h('p', { style: { margin: 0 } }, `${inst.pack.name} stays the main pack: it sets Minecraft ${inst.mcVersion} and the loader, and its config files win. Where both packs ship a mod, the newer copy is used.`),
     h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap' } }, packSel, versionSel));
   const group = (title, rows) => (rows.length ? h('details', { class: 'rv-group' },
     h('summary', null, title, h('span', { class: 'count' }, String(rows.length))),
@@ -102,7 +132,8 @@ async function addMissingDialog(inst, onDone) {
   const full = p.pack2.name;
   const name = packShort(full); // the title has the full name
   const mainName = packShort(inst.pack.name);
-  const nothing = !p.add.length && !p.configs.length;
+  const nothing = !p.add.length && !p.configs.length && !p.newer;
+  const total = p.add.length + p.configs.length + (p.newer || 0);
   const group = (title, rows, open = false) => (rows.length ? h('details', { class: 'rv-group', open },
     h('summary', null, title, h('span', { class: 'count' }, String(rows.length))),
     h('div', { class: 'rv-cfg' }, rows.map((t) => h('div', null, t)))) : null);
@@ -111,28 +142,31 @@ async function addMissingDialog(inst, onDone) {
     title: `Add ${full}’s missing files`,
     wide: true,
     body: h('div', { class: 'pack2-review' },
-      nothing ? h('p', { style: { margin: 0 } }, `Nothing is missing: every file of ${name} ${p.pack2.versionName || ''} is here, or the main pack or you have your own version of it.`) : null,
+      nothing ? h('p', { style: { margin: 0 } }, `Nothing is missing: every file of ${name} ${p.pack2.versionName || ''} is here, or the main pack has the same or a newer version, or you have your own.`) : null,
       h('div', { class: 'rv-keep' },
         p.add.length ? h('div', null, icon('download', 14), `${p.add.length} ${p.add.length === 1 ? 'file is' : 'files are'} added to the ${name} layer${p.bytes ? ` (about ${fmtBytes(p.bytes)})` : ''}.`) : null,
+        p.newer ? h('div', null, icon('download', 14), `${p.newer} ${p.newer === 1 ? 'mod gets' : 'mods get'} the newer copy in place of the one here (listed under “Mods both packs ship”).`) : null,
         blocked ? h('div', { class: 'warn' }, icon('alert', 14), `${blocked} of them can only be downloaded from CurseForge by you. Junction shows you which and watches your Downloads folder.`) : null,
         p.configs.length ? h('div', null, icon('download', 14), `${p.configs.length} config ${p.configs.length === 1 ? 'file is' : 'files are'} added. Config files that are already here are never overwritten.`) : null,
         p.keptConfigs ? h('div', null, icon('check', 14), `${p.keptConfigs} config ${p.keptConfigs === 1 ? 'file stays' : 'files stay'} as ${p.keptConfigs === 1 ? 'it is' : 'they are'}.`) : null,
         p.mainConfigs ? h('div', null, icon('check', 14), `${p.mainConfigs} config ${p.mainConfigs === 1 ? 'file' : 'files'} ${mainName} also ships: the main pack’s version is used.`) : null,
-        p.mainCovers.length ? h('div', null, icon('check', 14), `${p.mainCovers.length} ${p.mainCovers.length === 1 ? 'mod' : 'mods'} ${mainName} also has: the main pack’s copy is used.`) : null,
+        p.mainCovers.length ? h('div', null, icon('check', 14), `${p.mainCovers.length} ${p.mainCovers.length === 1 ? 'mod' : 'mods'} ${mainName} has in the same or a newer version: its copy is used.`) : null,
         p.yoursKept.length ? h('div', null, icon('check', 14), `${p.yoursKept.length} ${p.yoursKept.length === 1 ? 'mod you have' : 'mods you have'} in another version: yours ${p.yoursKept.length === 1 ? 'stays' : 'stay'}.`) : null,
         p.loader ? h('div', null, icon('info', 14), `The loader changes from ${loaderText(p.loader.from)} to ${loaderText(p.loader.to)}: ${shortNames(p.loader.reason, [inst.pack.name, full])}`) : null,
         p.needsPackFile ? h('div', null, icon('info', 14), `${name}’s own pack file is read for its config and bundled files (downloaded into the cache if it isn’t there).`) : null,
         nothing ? null : h('div', null, icon('info', 14), 'Mods, resource packs, shaders and configs are backed up first, so you can undo this.')),
+      sharedGroup(inst, p.shared),
       group('Added', p.add.map((f) => `${f.title}${f.blocked ? ' (download from CurseForge)' : ''}`), p.add.length <= 12),
       group('Config files added', p.configs),
       group(`Not added: ${mainName} has it`, p.mainCovers),
       group('Not added: you have another version', p.yoursKept.map((y) => `${y.title} (you have ${y.yours})`))),
     actions: nothing ? [{ label: 'Close', class: 'primary' }] : [
       { label: 'Cancel', class: 'ghost' },
-      { label: `Add ${p.add.length + p.configs.length} ${p.add.length + p.configs.length === 1 ? 'file' : 'files'}`, class: 'primary', icon: 'download', onClick: async () => {
-        const r = await callPack('pack2:addMissing', inst.id, { add: p.add.length, configs: p.configs.length });
+      { label: `Add ${total} ${total === 1 ? 'file' : 'files'}`, class: 'primary', icon: 'download', onClick: async () => {
+        const r = await callPack('pack2:addMissing', inst.id, { add: p.add.length, configs: p.configs.length, newer: p.newer || 0 });
         if (r.cancelled) return true;
-        toast(`Added ${r.added.length + r.configs} ${name} ${r.added.length + r.configs === 1 ? 'file' : 'files'}${r.loader ? `, now on ${loaderText(r.loader)}` : ''}`, 'good');
+        const n = r.added.length + r.configs + (r.switched?.length || 0);
+        toast(`Added ${n} ${name} ${n === 1 ? 'file' : 'files'}${r.loader ? `, now on ${loaderText(r.loader)}` : ''}`, 'good');
         await handleInstallResult({ ...r, installed: [] }, inst.id);
         onDone?.();
         return false;
@@ -170,10 +204,12 @@ function secondPackSettings(inst) {
       ? `${l.pick.reason} It switches to ${loaderText(l.pick.loader)} when you add ${short}’s missing files.`
       : l.pick.from === 'pack2' ? l.pick.reason : l.second?.version && l.main?.version ? l.pick.reason : `${mainShort} sets it.`;
     loaderLine.textContent = `Loader: ${used} ${shortNames(why, [inst.pack.name, p2.name])}`;
-    if (s.missing > 0) {
+    if (s.missing > 0 || s.newerCopies > 0) {
       missingBtn.hidden = false;
-      missingBtn.title = `${missingText({ files: s.missingFiles, configs: s.missingConfigs })} of ${short} aren't here yet. Shows what would be added first.`;
-      missingBtn.replaceChildren(icon('download'), `Add missing files (${s.missingFiles || s.missingConfigs})…`);
+      const absent = s.missing > 0 ? `${missingText({ files: s.missingFiles, configs: s.missingConfigs })} of ${short} aren't here yet. ` : '';
+      const newer = s.newerCopies > 0 ? `${s.newerCopies} ${s.newerCopies === 1 ? 'mod has' : 'mods have'} a newer copy to bring in. ` : '';
+      missingBtn.title = `${absent}${newer}Shows what would change first.`;
+      missingBtn.replaceChildren(icon('download'), `Add missing files (${(s.missingFiles || 0) + (s.newerCopies || 0) || s.missingConfigs})…`);
     }
   }).catch(() => { loaderLine.textContent = ''; });
   const el = h('div', { class: 'ps-second' },
@@ -182,7 +218,7 @@ function secondPackSettings(inst) {
       h('div', { class: 'grow', style: { minWidth: 0 } },
         h('div', { class: 'i-title ellipsis', title: p2.name }, p2.name, h('span', { class: 'badge plain', style: { marginLeft: '8px' } }, 'Second pack')),
         h('div', { class: 'muted small' }, `Version ${p2.versionName || '?'} · ${SRC[p2.source] || p2.source}`, status),
-        h('div', { class: 'muted small' }, `Its own locked layer; ${mainShort} wins where both have a file, and sets Minecraft and the loader type.`),
+        h('div', { class: 'muted small' }, `Its own locked layer. A mod both packs ship is used in the newer version; ${mainShort}’s config files win, and it sets Minecraft and the loader type.`),
         loaderLine),
       h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' } }, missingBtn, changeBtn)),
     psAction(`Unlink ${short}`, `Its files stay and become “Added by you”. ${mainShort} stays linked.`, h('button', { class: 'btn danger', type: 'button', onclick: () => unlinkSecondDialog(inst) }, icon('x'), 'Unlink…')));

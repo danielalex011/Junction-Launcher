@@ -256,14 +256,17 @@ test('missing files review: what is added, what the main pack or you already hav
   const before = snapshot(s.gd);
   const p = await s.second.missingPreview(s.id);
   assert.deepEqual(p.add.map((f) => f.rel).sort(), ['mods/ember-extras-1.0.jar', 'resourcepacks/ember-ui.zip']);
-  assert.deepEqual(p.mainCovers, ['zoomify-2.15'], "Lantern's Zoomify is used");
+  assert.deepEqual(p.mainCovers, []);
+  assert.deepEqual(p.shared.map((r) => [r.key, r.use, r.usedVersion, r.otherVersion, r.switches]), [['modrinth:ZOOMR', 'pack2', '2.15', '2.14', true]], "Ember's Zoomify is newer than Lantern's");
+  assert.equal(p.newer, 1);
   assert.deepEqual(p.yoursKept.map((y) => [y.title, y.yours]), [['embertools-2.0', 'Ember Tools']]);
   assert.deepEqual(p.configs, ['config/ember.toml']);
   assert.equal(p.mainConfigs, 1, 'lantern.toml: the main pack\'s version is used');
   assert.equal(p.needsPackFile, true);
   assert.deepEqual([p.loader.from.version, p.loader.to.version], ['0.17.3', '0.17.5']);
   assert.deepEqual(snapshot(s.gd), before, 'the review writes nothing');
-  assert.equal((await s.second.summary(s.id)).missing, 3);
+  const sum = await s.second.summary(s.id);
+  assert.deepEqual([sum.missing, sum.newerCopies], [3, 1]);
 });
 
 test('add missing files: one backup, files into the second layer, configs never overwritten, the newer loader, a stale review refused', async () => {
@@ -392,7 +395,7 @@ test('second pack: its own update check and version list (another Minecraft vers
   const u = await s.second.checkUpdate(s.id);
   assert.deepEqual([u.versionId, u.versionName], ['emb11', '1.1'], 'the newest release, not the 26.2 beta');
   const list = await s.second.versionList(s.id);
-  assert.deepEqual(list.map((v) => [v.id, v.current, v.otherGame]), [['emb20', false, true], ['emb11', false, false], ['emb10', true, false]]);
+  assert.deepEqual(list.map((v) => [v.id, v.current, v.otherGame]), [['emb20', false, true], ['emb11', false, false], ['emb10', true, false], ['emb09', false, false]]);
   assert.equal(await s.second.checkUpdate(s.emberId), null, 'no second pack, nothing to check');
 });
 
@@ -410,8 +413,9 @@ test('second pack update review: exact, only its own layer, the main pack\'s fil
   assert.deepEqual(p.config.changed, ['config/ember.toml']);
   assert.deepEqual(p.config.added, ['config/ember-bloom.toml']);
   assert.equal(p.mainConfigs, 1, 'lantern.toml is the main pack\'s: never compared or written');
-  assert.deepEqual(p.mainCovers, ['sodium-0.6.0', 'zoomify-2.15']);
-  assert.deepEqual(p.plan, { add: 3, remove: 2, keep: 1 }, 'adds Core 1.1, Bloom and ui v2; removes Core 1.0 and ui v1; keeps Extras');
+  assert.deepEqual(p.mainCovers, ['sodium-0.6.0']);
+  assert.deepEqual(p.shared.map((r) => [r.key, r.use, r.switches]), [['modrinth:ZOOMR', 'pack2', false]], "Ember's newer Zoomify is here and stays");
+  assert.deepEqual(p.plan, { add: 3, remove: 2, keep: 2 }, 'adds Core 1.1, Bloom and ui v2; removes Core 1.0 and ui v1; keeps Extras and Zoomify');
   assert.deepEqual([p.loader.from.version, p.loader.to.version], ['0.17.5', '0.17.6']);
   assert.deepEqual(snapshot(s.gd), before, 'the review writes nothing');
   await assert.rejects(s.second.updatePreview(s.id, 'emb10'), /is the version you have/);
@@ -580,8 +584,10 @@ test('update both review: the main pack\'s own review first, the second pack wor
   assert.deepEqual([p.main.from.versionName, p.main.to.versionName, p.main.exact], ['4.1.9', '4.2.0', true]);
   assert.ok(p.main.added.some((r) => r.rel === 'mods/bettercaves-3.0.jar'), 'the main pack\'s review as it is on its own');
   assert.deepEqual([p.second.from.versionName, p.second.to.versionName, p.second.exact, p.second.layer], ['1.0', '1.1', true, 'pack2']);
-  assert.deepEqual(p.second.plan, { add: 3, remove: 2, keep: 1 });
-  assert.deepEqual(p.second.mainCovers, ['sodium-0.6.0', 'zoomify-2.15'], 'against Lantern 4.2.0: it ships Sodium (0.6.1) and Zoomify');
+  assert.deepEqual(p.second.plan, { add: 3, remove: 2, keep: 2 });
+  assert.deepEqual(p.second.mainCovers, ['sodium-0.6.0'], 'against Lantern 4.2.0: it ships a newer Sodium (0.6.1)');
+  assert.deepEqual(p.second.shared.map((r) => [r.key, r.use]), [['modrinth:AANobbMI', 'pack'], ['modrinth:ZOOMR', 'pack2']]);
+  assert.deepEqual(p.main.shared, [], 'the combined review lists the shared mods once, in the second part');
   assert.equal(p.second.mainConfigs, 1);
   assert.deepEqual(p.second.mainTakes, []);
   assert.deepEqual([p.loader.from.version, p.loader.to.version], ['0.17.5', '0.17.6']);
@@ -661,7 +667,7 @@ test('update both: a second-pack file the main pack\'s new version ships goes (t
   const entries = { 'mods/a.jar': { fromPack2: true, source: 'modrinth', projectId: 'AAA', sha1: '1' }, 'mods/b.jar': { fromPack2: true, sha1: '2', title: 'Bee' }, 'mods/lan.jar': { fromPack: true, sha1: '3' }, 'mods/mine.jar': { sha1: '4' } };
   const mainNext = { files: [{ rel: 'mods/a-2.jar', type: 'mod', source: 'modrinth', projectId: 'AAA', sha1: '9' }], config: [] };
   const r = s.second.projected(entries, mainNext);
-  assert.deepEqual(Object.keys(r.entries).sort(), ['mods/b.jar', 'mods/mine.jar'], 'the main layer is the new version\'s, and a.jar is taken by it');
+  assert.deepEqual(Object.keys(r.entries).sort(), ['mods/a-2.jar', 'mods/b.jar', 'mods/mine.jar'], 'the main layer is the new version\'s, and a.jar is taken by it');
   assert.deepEqual(r.mainTakes, ['a']);
   assert.deepEqual(s.second.projected(entries, null), { entries, mainTakes: [] });
 });
@@ -684,4 +690,180 @@ test('renderer and wiring: "Update both" in the hero, Settings and Home, one com
   assert.match(r('styles.css'), /\.pack-settings \.ps2-ok \{/, 'the status colours work outside the second pack\'s block too');
   const main = fs.readFileSync(path.join(ROOT, 'src', 'main', 'main.js'), 'utf8');
   for (const ch of ['pack2:bothPreview', 'pack2:bothApply']) assert.ok(main.includes(`handle('${ch}'`), ch);
+});
+
+// ------------------------------------------------------------------ mods both packs ship: the newer copy (v0.2.10)
+const { entryKey, sharedPairs, winnerOf, sharedPlan } = require('../src/core/content/shared');
+const modFile = (rel, projectId, versionId, sha1, source = 'curseforge') => ({ rel, type: 'mod', source, projectId, versionId, sha1 });
+const here = (s, rel) => fs.existsSync(path.join(s.gd, rel));
+const zoomify = (s) => ['2.13', '2.14', '2.15', '2.16-mine'].filter((v) => here(s, `mods/zoomify-${v}.jar`) || here(s, `mods/zoomify-${v}.jar.disabled`));
+
+test('shared mods: the later upload wins; the same file, an unknown date or two files of one project leave it to the main pack', () => {
+  const [pair] = sharedPairs([modFile('mods/t-3.jar', 7, 100, 'a')], [modFile('mods/tee-5.jar', 7, 200, 'b')]).values();
+  assert.equal(winnerOf(pair), 'pack2', 'CurseForge: the higher file ID was uploaded later');
+  assert.equal(winnerOf({ ...pair, main: { ...pair.main, versionId: 300 } }), 'pack');
+  assert.equal(winnerOf({ ...pair, second: { ...pair.second, sha1: 'a' } }), 'pack', 'the same file');
+  const mr = { key: 'modrinth:x', main: modFile('mods/a.jar', 'x', 'v1', 'a', 'modrinth'), second: modFile('mods/b.jar', 'x', 'v2', 'b', 'modrinth') };
+  assert.equal(winnerOf(mr, new Map()), 'pack', 'no dates known');
+  assert.equal(winnerOf(mr, new Map([['v1', { date: '2026-01-01' }], ['v2', { date: '2026-02-01' }]])), 'pack2');
+  assert.equal(sharedPairs([modFile('mods/a.jar', 7, 1, 'a'), modFile('mods/b.jar', 7, 2, 'b')], [modFile('mods/c.jar', 7, 3, 'c')]).size, 0);
+  assert.equal(sharedPairs([{ rel: 'mods/a.jar', sha1: 'a' }], [modFile('mods/c.jar', 7, 3, 'c')]).size, 0, 'a match by file name only is not the same project');
+});
+
+test('shared mods: your own copy and a pack file you changed by hand are left alone', () => {
+  const main = [modFile('mods/t-3.jar', 7, 100, 'a')];
+  const second = [modFile('mods/t-5.jar', 7, 200, 'b')];
+  const entry = (extra) => ({ source: 'curseforge', projectId: 7, ...extra });
+  const mine = sharedPlan({ 'mods/t-9.jar': entry({ sha1: 'z' }) }, main, second);
+  assert.deepEqual([mine.rows[0].state, mine.bring.length, mine.drop.length], ['yours', 0, 0]);
+  const changed = sharedPlan({ 'mods/t-9.jar': entry({ sha1: 'z', fromPack: true }) }, main, second);
+  assert.deepEqual([changed.rows[0].state, changed.bring.length, changed.drop.length], ['changed', 0, 0]);
+  const older = sharedPlan({ 'mods/t-3.jar': entry({ sha1: 'a', fromPack: true }) }, main, second);
+  assert.deepEqual(older.bring.map((b) => [b.layer, b.file.rel, b.replaces]), [['pack2', 'mods/t-5.jar', ['mods/t-3.jar']]]);
+});
+
+test('add missing files brings the second pack\'s newer copy in place of the main pack\'s; off stays off; Undo', async () => {
+  const s = await converted();
+  await s.content.setEnabled(s.id, 'mods/zoomify-2.14.jar', false);
+  const before = hashes(s.gd);
+  await assert.rejects(s.second.addMissing(s.id, { expect: { add: 2, configs: 1, newer: 0 } }), /changed since the review/);
+  const r = await s.second.addMissing(s.id, { expect: { add: 2, configs: 1, newer: 1 } });
+  assert.deepEqual(r.switched, ['mods/zoomify-2.15.jar']);
+  assert.deepEqual(zoomify(s), ['2.15']);
+  assert.ok(here(s, 'mods/zoomify-2.15.jar.disabled'), 'it was off, so the newer copy is off');
+  assert.equal(layerOf(index(s).files['mods/zoomify-2.15.jar']), 'pack2');
+  await s.packs.undo(s.id, (await s.packs.history(s.id))[0].stamp);
+  assert.deepEqual(hashes(s.gd), before);
+});
+
+test('main pack update and repair keep the second pack\'s newer copy: the main pack\'s older one is not installed', async () => {
+  const s = await withMissing();
+  const p = await s.packs.preview(s.id, 'lan420');
+  assert.deepEqual(p.shared.map((r) => [r.key, r.use, r.switches]), [['modrinth:AANobbMI', 'pack', true], ['modrinth:ZOOMR', 'pack2', false]]);
+  assert.deepEqual(p.second.covered, []);
+  await s.packs.applyVersion(s.id, 'lan420', { exact: true });
+  assert.deepEqual(zoomify(s), ['2.15']);
+  assert.equal(layerOf(index(s).files['mods/zoomify-2.15.jar']), 'pack2');
+  assert.equal(index(s).failed, undefined);
+  const rep = await s.modpacks.repair(s.id);
+  assert.deepEqual([rep.repaired, zoomify(s)], [[], ['2.15']]);
+});
+
+test('main pack update brings the newer copy in when it was never added', async () => {
+  const s = await converted();
+  const p = await s.packs.preview(s.id, 'lan420');
+  assert.deepEqual(p.shared.filter((r) => r.use === 'pack2').map((r) => [r.key, r.switches]), [['modrinth:ZOOMR', true]]);
+  const r = await s.packs.applyVersion(s.id, 'lan420', { exact: true });
+  assert.deepEqual(r.switched, ['mods/zoomify-2.15.jar']);
+  assert.deepEqual(zoomify(s), ['2.15']);
+});
+
+test('second pack going back to an older copy brings the main pack\'s back', async () => {
+  const s = await withMissing();
+  const p = await s.second.updatePreview(s.id, 'emb09');
+  assert.deepEqual(p.shared.filter((r) => r.key === 'modrinth:ZOOMR').map((r) => [r.use, r.usedVersion, r.switches]), [['pack', '2.14', true]]);
+  assert.deepEqual(p.mainReturns.length, 1);
+  await s.second.applyVersion(s.id, 'emb09', { exact: true });
+  assert.deepEqual(zoomify(s), ['2.14']);
+  assert.equal(layerOf(index(s).files['mods/zoomify-2.14.jar']), 'pack');
+});
+
+test('second pack update brings a newer copy over the main pack\'s even if "Add missing files" was never run', async () => {
+  const s = await converted();
+  const p = await s.second.updatePreview(s.id, 'emb11');
+  assert.deepEqual(p.shared.map((r) => [r.key, r.use, r.switches]), [['modrinth:ZOOMR', 'pack2', true]]);
+  await s.second.applyVersion(s.id, 'emb11', { exact: true });
+  assert.deepEqual(zoomify(s), ['2.15']);
+});
+
+test('a newer copy that fails to download leaves the old one in place; Retry swaps them', async () => {
+  const s = await converted();
+  const real = s.modpacks.fetchFirst.bind(s.modpacks);
+  s.modpacks.fetchFirst = (urls, ...rest) => (String(urls[0]).includes('zoomify-2.15') ? Promise.reject(Object.assign(new Error('nope'), { status: 404 })) : real(urls, ...rest));
+  await s.second.addMissing(s.id);
+  assert.deepEqual(zoomify(s), ['2.14']);
+  assert.deepEqual(index(s).failed['mods/zoomify-2.15.jar'].replaces, ['mods/zoomify-2.14.jar']);
+  s.modpacks.fetchFirst = real;
+  await s.modpacks.retryFailed(s.id);
+  assert.deepEqual(zoomify(s), ['2.15']);
+  assert.equal(layerOf(index(s).files['mods/zoomify-2.15.jar']), 'pack2');
+});
+
+test('a newer copy only you can download replaces the old one when it arrives, and only another copy of the same mod', async () => {
+  const s = await converted();
+  const file = path.join(tmpDir(), 'zoomify-9.jar');
+  fs.writeFileSync(file, fabricJar('zoomify', 'Zoomify', '9'));
+  await s.content.acceptManualFile(s.id, { rel: 'mods/zoomify-9.jar', source: 'modrinth', projectId: 'ZOOMR', layer: 'pack2', replaces: ['mods/zoomify-2.14.jar', 'mods/mine.jar'] }, file);
+  assert.ok(!here(s, 'mods/zoomify-2.14.jar'));
+  assert.ok(here(s, 'mods/mine.jar'));
+});
+
+test('a main-pack file changed to the second pack\'s newer one is the second pack\'s; one changed by hand is still replaced', async () => {
+  const swap = async (name, data) => {
+    const s = await setup();
+    fs.rmSync(path.join(s.gd, 'mods', 'zoomify-2.14.jar'));
+    fs.writeFileSync(path.join(s.gd, 'mods', name), data || fs.readFileSync(path.join(s.instances.gameDir(s.emberId), 'mods', name)));
+    await s.packs.label(s.id);
+    assert.equal(layerOf(index(s).files[`mods/${name}`]), 'pack', 'before the second pack: a changed main-pack file');
+    return s;
+  };
+  const a = await swap('zoomify-2.15.jar');
+  const c = await a.second.convertPreview(a.id, ref);
+  assert.ok(c.moves.some((m) => m.rel === 'mods/zoomify-2.15.jar'));
+  await a.second.convert(a.id, ref);
+  assert.equal(layerOf(index(a).files['mods/zoomify-2.15.jar']), 'pack2');
+  assert.deepEqual((await a.packs.preview(a.id, 'lan420')).replacedChanged, []);
+
+  const b = await swap('zoomify-2.16-mine.jar', fabricJar('zoomify', 'Zoomify', '2.16-mine'));
+  await b.second.convert(b.id, ref);
+  const p = await b.packs.preview(b.id, 'lan420');
+  assert.deepEqual(p.replacedChanged.map((x) => [x.rel, x.by]), [['mods/zoomify-2.16-mine.jar', 'Ember Pack']]);
+  await b.second.addMissing(b.id);
+  assert.deepEqual(zoomify(b), ['2.16-mine'], 'only a main pack change replaces your changed file');
+  await b.packs.applyVersion(b.id, 'lan420', { exact: true });
+  assert.deepEqual(zoomify(b), ['2.15']);
+});
+
+test('renderer: every review of a two-pack instance shows whose copy of a shared mod is used, and why', () => {
+  const r = (f) => fs.readFileSync(path.join(ROOT, 'src', 'renderer', f), 'utf8');
+  assert.match(r('pack.js'), /sharedGroup\(inst, p\.shared\)/, 'single and combined pack reviews');
+  assert.match(r('secondpack.js'), /sharedGroup\(inst, p\.shared\),/, 'Add missing files');
+  assert.match(r('secondpack.js'), /`newer in \$\{names\[r\.use\]\}`/);
+  assert.match(r('secondpack.js'), /newer: p\.newer \|\| 0/, 'a stale review is refused');
+  assert.match(r('pack.js'), /your changed file is replaced with \$\{packShort\(c\.by\)\}/);
+});
+
+test('the second pack\'s own newer file that counts as yours is recognised as its file: labels only, then an ordinary update', async () => {
+  const s = await converted();
+  fs.rmSync(path.join(s.gd, 'mods', 'zoomify-2.14.jar'));
+  fs.copyFileSync(path.join(s.instances.gameDir(s.emberId), 'mods', 'zoomify-2.15.jar'), path.join(s.gd, 'mods', 'zoomify-2.15.jar'));
+  await s.instances.listContent(s.id, 'mod');
+  await s.instances.withIndex(s.id, (idx) => { idx.files['mods/zoomify-2.15.jar'] = { ...idx.files['mods/zoomify-2.15.jar'], source: 'local', projectId: undefined, versionId: undefined }; });
+  assert.equal(layerOf(index(s).files['mods/zoomify-2.15.jar']), 'mine');
+  const before = hashes(s.gd);
+  const p = await s.second.missingPreview(s.id);
+  assert.deepEqual([p.newer, p.shared.map((r) => [r.use, r.state, r.switches])], [0, [['pack2', 'stays', false]]]);
+  assert.equal(layerOf(index(s).files['mods/zoomify-2.15.jar']), 'pack2');
+  assert.deepEqual(hashes(s.gd), before, 'no file changes');
+  const q = await s.packs.preview(s.id, 'lan420');
+  assert.deepEqual([q.replacedChanged, q.covered, q.second.covered], [[], [], []]);
+  const r = await s.packs.applyVersion(s.id, 'lan420', { exact: true });
+  assert.deepEqual([r.secondCovered, r.switched, zoomify(s)], [[], [], ['2.15']], 'kept, not removed and downloaded again');
+});
+
+test('newer means the higher version number when the file names tell, else the later upload', () => {
+  const file = (rel, id) => ({ rel, source: 'curseforge', projectId: 7, versionId: id, sha1: `s${id}` });
+  const win = (main, second) => winnerOf({ main, second });
+  assert.equal(win(file('mods/utils-0.1.2.jar', 100), file('mods/utils-0.1.0.jar', 900)), 'pack', 'a later upload of a lower version');
+  assert.equal(win(file('mods/utils-0.1.2.jar', 900), file('mods/utils-0.1.10.jar', 100)), 'pack2', 'numbers, not text');
+  assert.equal(win(file('mods/kube-2101.7.2-build.374.jar', 100), file('mods/kube-2101.7.2-build.377.jar', 900)), 'pack2');
+  assert.equal(win(file('mods/utils-1.0.jar', 100), file('mods/utils-neoforge-0.9.jar', 900)), 'pack2', 'names that differ otherwise: the upload');
+  assert.equal(win(file('mods/utils.jar', 900), file('mods/utils.jar', 100)), 'pack');
+});
+
+test('a pack file identified on the other site is still the pack\'s project', () => {
+  const packFile = { rel: 'mods/a.jar', source: 'curseforge', projectId: 7, sha1: 'aa' };
+  const e = { source: 'modrinth', projectId: 'xyz', sha1: 'aa', fromPack2: true, packFile };
+  assert.equal(entryKey(e), 'curseforge:7');
+  assert.equal(entryKey({ ...e, sha1: 'bb' }), 'modrinth:xyz', 'swapped by hand: what it says it is');
 });

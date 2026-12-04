@@ -1,7 +1,8 @@
 'use strict';
 // A second linked modpack on top of the main one (`inst.pack2`). Its files are their own locked layer (`fromPack2` in
 // content.json, see layerOf) with their own record (pack-record-2.json). The main pack still sets the Minecraft version and the
-// loader type, and wins every overlap: a mod or config file both packs ship is the main pack's.
+// loader type. A mod both packs ship (same project) is used in the newer of the two copies (v0.2.10, see shared.js); a config
+// or other override file both ship is the main pack's.
 //   - candidates / convertPreview / convert: an instance made as "modpack + template" whose template came from another pack
 //     gets that pack linked as its second pack. Only files that are byte for byte the second pack's move into its layer, and only
 //     content.json and instance.json are written: no file is downloaded, changed or deleted. Your own additions are not touched.
@@ -18,11 +19,10 @@ const AdmZip = require('adm-zip');
 const { isLinkedPack, hasSecondPack, layerOf, TYPE_DIR } = require('../instances');
 const { contentType } = require('./modpacks');
 const { pickLoader, packFileOf, fileKey, fileStem, prettyName, comparePacks, additionsCoveredBy } = require('./packlink');
-const { readModMetadata } = require('./metadata');
+const { adoptable, projectKey, entryKey, sharedPairs, secondWins, shadowedRels, sharedPlan, virtualEntry } = require('./shared');
 const { safeJoin, ensureDir, exists, matchKey } = require('../util');
 const { describeError, isRetryable } = require('../http');
 const { CancelledError } = require('../taskcontext');
-const { CurseForge } = require('../sources/curseforge');
 
 const sha = (s) => String(s || '').toLowerCase();
 const sameRef = (a, b) => a && b && a.source === b.source && String(a.projectId) === String(b.projectId);
@@ -106,8 +106,12 @@ class SecondPack {
 
   // ---- converting a template layer -----------------------------------------------------------
 
-  /** Pure: which files a conversion moves. Only template files that are byte for byte one the pack ships move; everything else stays. */
-  conversionPlan(entries, m) {
+  /**
+   * Pure: which files a conversion moves. Template files that are byte for byte one the pack ships move, and so does the only copy
+   * of a mod both packs ship when it is byte for byte this pack's newer file (`newer`: their rels, see adoptable). Everything
+   * else stays.
+   */
+  conversionPlan(entries, m, newer = new Set()) {
     const files = m.files.filter((f) => f.type);
     const bySha = new Map();
     for (const f of files) if (f.sha1 && !bySha.has(sha(f.sha1))) bySha.set(sha(f.sha1), f);
@@ -119,7 +123,13 @@ class SecondPack {
     const stays = [];
     let yours = 0;
     for (const [rel, e] of Object.entries(entries)) {
-      if (layerOf(e) !== 'mine' || !contentType(rel)) continue;
+      if (!contentType(rel)) continue;
+      if (newer.has(rel)) {
+        const own = bySha.get(sha(e.sha1));
+        if (own && !used.has(own)) { used.add(own); moves.push({ rel, title: titleOf(e, rel), packFile: packFileOf(own) }); }
+        continue;
+      }
+      if (layerOf(e) !== 'mine') continue;
       if (!e.fromTemplate) { yours++; continue; }
       const f = e.sha1 && bySha.get(sha(e.sha1));
       if (f && !used.has(f)) { used.add(f); moves.push({ rel, title: titleOf(e, rel), packFile: packFileOf(f) }); continue; }
@@ -131,6 +141,13 @@ class SecondPack {
     return { moves, stays, yours, mainHas, missing: left.length - mainHas };
   }
 
+  /** Files here that are `m`'s newer copy of a mod the main pack ships too (see adoptable): their rels. */
+  async newerThanMain(inst, entries, m) {
+    const mainFiles = this.packlink.mainFilesOf(entries, await this.packlink.storedRecord(inst).catch(() => null));
+    const info = await this.packlink.versionInfo(sharedPairs(mainFiles, m.files));
+    return new Set(adoptable(entries, mainFiles, m.files, info).map(([rel]) => rel));
+  }
+
   /** What the conversion window shows for linking `ref` as the second pack. Reads; writes nothing to the instance. */
   async convertPreview(instId, ref) {
     const inst = await this.instances.get(instId);
@@ -139,7 +156,7 @@ class SecondPack {
     if (sameRef(ref, inst.pack)) throw new Error(`${inst.pack.name} is already the main pack.`);
     const { m, pack } = await this.manifestOf(ref);
     const entries = await this.packlink.freshEntries(instId);
-    const plan = this.conversionPlan(entries, m);
+    const plan = this.conversionPlan(entries, m, await this.newerThanMain(inst, entries, m));
     return {
       pack, mcVersion: m.mcVersion, loader: m.loader || null, blocked: this.mismatch(inst, m, pack),
       moves: plan.moves.map(({ rel, title }) => ({ rel, title })), stays: plan.stays, yours: plan.yours, mainHas: plan.mainHas, missing: plan.missing,
@@ -161,7 +178,7 @@ class SecondPack {
     const blocked = this.mismatch(inst, m, pack);
     if (blocked) throw new Error(blocked);
     const entries = await this.packlink.freshEntries(instId);
-    const plan = this.conversionPlan(entries, m);
+    const plan = this.conversionPlan(entries, m, await this.newerThanMain(inst, entries, m));
     if (expectMoves != null && Number(expectMoves) !== plan.moves.length) throw new Error('The files changed since the review. Nothing was changed. Open it again.');
     const pack2 = { ...pack, mcVersion: m.mcVersion, loader: m.loader || null, mainLoader: inst.loader || null, linkedAt: Date.now() };
     await this.instances.update(instId, { pack2 });
@@ -169,7 +186,8 @@ class SecondPack {
     await this.instances.withIndex(instId, (idx) => {
       for (const mv of plan.moves) {
         const e = idx.files[mv.rel];
-        if (!e || layerOf(e) !== 'mine') continue;
+        if (!e || layerOf(e) === 'pack2') continue;
+        if (layerOf(e) === 'pack') e.fromPack = false;
         e.fromPack2 = true; // fromTemplate stays: unlinking puts the file back exactly as it was
         e.packFile = mv.packFile;
         delete e.packChanged;
@@ -196,12 +214,13 @@ class SecondPack {
     const main = await this.mainLoader(inst);
     const pick = pickLoader(main, inst.pack2.loader, { mainName: inst.pack.name, secondName: inst.pack2.name });
     const rec = await this.packlink.storedRecord(inst, 'pack2');
-    const missing = rec ? await this.missingPlan(inst, await this.packlink.freshEntries(instId), rec) : null;
+    const missing = rec ? await this.missingPlan(inst, await this.packlink.freshEntries(instId), rec, { cacheOnly: true }) : null;
     return {
       pack2: inst.pack2, owned,
       missing: missing ? missing.add.length + missing.configs.length : null,
       missingFiles: missing ? missing.add.length : null,
       missingConfigs: missing ? missing.configs.length : null,
+      newerCopies: missing ? missing.shared.bring.length : null,
       loader: { used: inst.loader, main, second: inst.pack2.loader || null, pick, pending: !sameLoader(pick.loader, inst.loader) },
     };
   }
@@ -212,12 +231,17 @@ class SecondPack {
    * Pure-ish (reads which config files are on disk): what "Add missing files" would do.
    *   add         the second pack's mods / resource packs / shaders that aren't here, with nothing else in their place
    *   configs     the second pack's config files that aren't here and that the main pack doesn't ship
-   *   mainCovers  the main pack ships that mod (or file) itself: its copy is used
+   *   mainCovers  the main pack ships that mod (or file) itself, in the same or a newer copy: the main pack's is used
+   *   shared      what it takes for the mods both ship to be here in the newer copy (see sharedPlan)
    *   yoursKept   you have another version of it: yours stays
    *   keptConfigs config files already here (never overwritten) · mainConfigs: the main pack's version is used
    */
-  async missingPlan(inst, entries, rec) {
+  async missingPlan(inst, entries, rec, { cacheOnly = false } = {}) {
     const mainRec = await this.packlink.storedRecord(inst).catch(() => null);
+    const mainFilesList = this.packlink.mainFilesOf(entries, mainRec);
+    const info = await this.packlink.versionInfo(sharedPairs(mainFilesList, rec.files), { cacheOnly, soft: cacheOnly });
+    const shared = sharedPlan(entries, mainFilesList, rec.files, info);
+    const newer = new Set(shared.bring.filter((b) => b.layer === 'pack2').map((b) => b.key));
     const mainEntries = Object.entries(entries).filter(([, e]) => layerOf(e) === 'pack');
     const mainFiles = [...(mainRec?.files || []).filter((f) => f.type), ...mainEntries.map(([rel, e]) => ({ rel, source: e.source, projectId: e.projectId }))];
     const mainKeys = new Set(mainFiles.map(fileKey));
@@ -236,6 +260,7 @@ class SecondPack {
     for (const f of rec.files.filter((x) => x.type)) {
       if (f.sha1 && present.has(sha(f.sha1))) continue; // already here (in some layer)
       const title = f.title || prettyName(f.rel);
+      if (newer.has(projectKey(f))) continue; // listed with the newer copies
       if (mainRels.has(f.rel) || mainKeys.has(fileKey(f)) || mainStems.has(fileStem(f.rel))) { mainCovers.push(title); continue; }
       const other = otherBy.get(fileKey(f)) || otherBy.get(`stem:${fileStem(f.rel)}`);
       if (other) { yoursKept.push({ title, yours: titleOf(other[1], other[0]), layer: layerOf(other[1]) }); continue; }
@@ -253,7 +278,20 @@ class SecondPack {
       if (await exists(p)) keptConfigs++;
       else configs.push(c);
     }
-    return { add, configs, mainCovers, yoursKept, keptConfigs, mainConfigs: mainConfigCount };
+    return { add, configs, mainCovers, yoursKept, keptConfigs, mainConfigs: mainConfigCount, shared, info, mainFiles: mainFilesList };
+  }
+
+  /**
+   * The instance's files for a review or change of the second pack: its own newer copies of shared mods are put in its layer
+   * first (adoptedEntries: labels only). `secondFiles`: what its installed version ships.
+   */
+  async entriesFor(inst, secondFiles) {
+    if (!secondFiles?.length) return this.packlink.freshEntries(inst.id);
+    const mainRec = await this.packlink.storedRecord(inst).catch(() => null);
+    const entries = await this.packlink.freshEntries(inst.id);
+    const mainFiles = this.packlink.mainFilesOf(entries, mainRec);
+    const info = await this.packlink.versionInfo(sharedPairs(mainFiles, secondFiles));
+    return this.packlink.adoptedEntries(inst.id, mainFiles, secondFiles, info);
   }
 
   /** The second pack's record; read from its zip (and kept) when there is none yet. */
@@ -270,7 +308,8 @@ class SecondPack {
     const inst = await this.instances.get(instId);
     if (!hasSecondPack(inst)) throw new Error('This instance has no second modpack.');
     const rec = await this.record(inst);
-    const plan = await this.missingPlan(inst, await this.packlink.freshEntries(instId), rec);
+    const entries = await this.entriesFor(inst, rec.files);
+    const plan = await this.missingPlan(inst, entries, rec);
     const main = await this.mainLoader(inst);
     const pick = pickLoader(main, inst.pack2.loader, { mainName: inst.pack.name, secondName: inst.pack2.name });
     return {
@@ -278,14 +317,16 @@ class SecondPack {
       add: plan.add.map((f) => ({ rel: f.rel, title: f.title || prettyName(f.rel), type: f.type, size: f.size || null, blocked: Boolean(f.blocked), fromZip: Boolean(f.override) })),
       configs: plan.configs.map((c) => c.rel).sort(),
       mainCovers: plan.mainCovers.sort(), yoursKept: plan.yoursKept, keptConfigs: plan.keptConfigs, mainConfigs: plan.mainConfigs,
-      bytes: plan.add.reduce((n, f) => n + (Number(f.size) || 0), 0),
+      shared: this.packlink.sharedRows(plan.shared.rows, entries), newer: plan.shared.bring.length,
+      bytes: [...plan.add, ...plan.shared.bring.map((b) => b.file)].reduce((n, f) => n + (Number(f.size) || 0), 0),
       needsPackFile: plan.add.some((f) => f.override) || plan.configs.length > 0,
       loader: sameLoader(pick.loader, inst.loader) ? null : { from: inst.loader, to: pick.loader, reason: pick.reason },
     };
   }
 
   /**
-   * Adds what missingPreview listed (`expect` = { add, configs } counts from the review: if they changed, nothing happens).
+   * Adds what missingPreview listed (`expect` = { add, configs, newer } counts from the review: if they changed, nothing happens).
+   * Newer copies of mods the main pack ships replace the main pack's here.
    * A backup comes first (one Undo). Files go into the second pack's layer; blocked CurseForge files come back in `blocked`
    * for the manual-download flow, failed downloads are kept for Retry.
    */
@@ -293,8 +334,8 @@ class SecondPack {
     const inst = await this.instances.get(instId);
     if (!hasSecondPack(inst)) throw new Error('This instance has no second modpack.');
     const rec = await this.record(inst);
-    const plan = await this.missingPlan(inst, await this.packlink.freshEntries(instId), rec);
-    if (expect && (Number(expect.add) !== plan.add.length || Number(expect.configs) !== plan.configs.length)) {
+    const plan = await this.missingPlan(inst, await this.entriesFor(inst, rec.files), rec);
+    if (expect && (Number(expect.add) !== plan.add.length || Number(expect.configs) !== plan.configs.length || (expect.newer != null && Number(expect.newer) !== plan.shared.bring.length))) {
       throw new Error('What is missing changed since the review. Nothing was changed. Open it again.');
     }
     const pack2 = inst.pack2;
@@ -342,49 +383,18 @@ class SecondPack {
     report(0.92, `Adding to the ${pack2.name} layer`);
     const done = [...downloads.filter((f) => !failed.has(f)), ...written];
     await this.instances.withIndex(instId, async (idx) => {
-      for (const f of done) idx.files[f.rel] = await this.layerEntry(idx.files[f.rel], f, safeJoin(gameDir, f.rel));
+      for (const f of done) idx.files[f.rel] = await this.packlink.layerEntry(idx.files[f.rel], f, safeJoin(gameDir, f.rel), 'pack2');
       idx.packLabels2 = { versionId: String(pack2.versionId), at: Date.now() };
     });
-    await this.modpacks.recordFailures(instId, errors.map(({ item: f, error }) => ({
-      path: f.rel, urls: f.urls, hashes: { sha1: f.sha1, sha512: f.sha512 }, size: f.size, source: f.source === 'curseforge' ? 'curseforge' : 'modrinth',
-      ...(f.source === 'curseforge' ? { cf: { projectId: f.projectId, versionId: f.versionId, title: f.title, versionName: f.versionName, icon: f.icon, type: f.type } } : {}),
-      packFile: packFileOf(f), error: describeError(error), at: Date.now(),
-    })), 'pack2');
+    await this.modpacks.recordFailures(instId, errors.map(({ item: f, error }) => this.packlink.failureRecord(f, error)), 'pack2');
+    const settled = await this.packlink.settle(instId, sharedPlan(await this.packlink.freshEntries(instId), plan.mainFiles, rec.files, plan.info), { report: (p, msg) => report(0.93, msg) });
     // The newer loader build of the two packs (same Minecraft version and loader type).
     const pick = pickLoader(await this.mainLoader(inst), pack2.loader, { mainName: inst.pack.name, secondName: pack2.name });
     const loaderChanged = !sameLoader(pick.loader, inst.loader);
     if (loaderChanged) await this.instances.update(instId, { loader: pick.loader });
-    const blockedOut = await this.blockedItems(gameDir, blocked, warnings);
-    report(1, blocked.length ? `${blocked.length} files need a manual download` : 'Done');
-    return { backup, added: done.map((f) => f.rel), configs, loader: loaderChanged ? pick.loader : null, warnings, failed: await this.modpacks.failedDownloads(instId), blocked: blockedOut };
-  }
-
-  /** Files only the user can download, for the manual-download flow (into the second pack's layer). */
-  async blockedItems(gameDir, blocked, warnings) {
-    // Blocked files from an older record have no page link yet: one CurseForge lookup gives every project's page.
-    const noPage = blocked.filter((f) => !f.blocked?.pageUrl && f.projectId != null);
-    if (noPage.length) {
-      try {
-        const projects = new Map((await this.sources.curseforge.mods([...new Set(noPage.map((f) => f.projectId))])).map((p) => [String(p.id), p]));
-        for (const f of noPage) { const p = projects.get(String(f.projectId)); if (p) f.blocked = { pageUrl: CurseForge.filePageUrl(p, f.versionId) }; }
-      } catch (e) { warnings.push(`Couldn't look up the CurseForge pages for ${noPage.length} files: ${describeError(e)}`); }
-    }
-    return blocked.map((f) => ({
-      title: f.title || prettyName(f.rel), fileName: path.basename(f.rel), sha1: f.sha1, size: f.size, rel: f.rel, dest: safeJoin(gameDir, f.rel),
-      source: 'curseforge', projectId: f.projectId, versionId: f.versionId, icon: f.icon || null, projectUrl: null, versionName: f.versionName,
-      fromPack: false, layer: 'pack2', pageUrl: f.blocked?.pageUrl || null, url: null, type: f.type,
-    }));
-  }
-
-  /** The index entry for a second-pack file that is now on disk. */
-  async layerEntry(old, f, full) {
-    return {
-      ...(old || {}),
-      source: f.source || (f.override ? 'pack' : 'local'), projectId: f.projectId ?? undefined, versionId: f.versionId ?? undefined,
-      title: f.title || undefined, versionName: f.versionName || undefined, icon: f.icon || undefined, sha1: f.sha1 || undefined,
-      fromPack: false, fromPack2: true, packFile: packFileOf(f), packChanged: undefined,
-      meta: f.rel.startsWith('mods/') && (await exists(full)) ? readModMetadata(full) : null, metaSize: undefined, metaMtime: undefined, installedAt: Date.now(),
-    };
+    const blockedOut = [...await this.packlink.blockedItems(gameDir, blocked, warnings, 'pack2'), ...settled.blocked];
+    report(1, blockedOut.length ? `${blockedOut.length} files need a manual download` : 'Done');
+    return { backup, added: done.map((f) => f.rel), switched: settled.switched, configs, loader: loaderChanged ? pick.loader : null, warnings: [...warnings, ...settled.warnings], failed: await this.modpacks.failedDownloads(instId), blocked: blockedOut };
   }
 
   // ---- the second pack's own version changes (v0.2.8) ---------------------------------------------
@@ -424,12 +434,21 @@ class SecondPack {
    *   keep        [rel, packFile] its files the new version ships byte for byte (they stay, with the new version's pack file)
    *   add         the new version's mods / resource packs / shaders to put in (nothing else is in their place)
    *   remove      its files the new version no longer ships exactly (old versions, dropped mods, files you changed)
-   *   mainCovers  the main pack ships it: its copy is used, nothing is added
+   *   mainCovers  the main pack ships it in the same or a newer copy: the main pack's is used, nothing is added
+   *   newer       the main pack ships it, but this version's copy is newer and replaces the main pack's (sharedPlan does that)
    *   yoursKept   you have it (or another version of it) yourself: yours stays, nothing is added
    *   notAdded    files the installed version ships too but that were never added here: they stay out, as before
    *               ("Add missing files" is its own step with its own review). Only known with the installed version's list (`cur`).
    */
-  updatePlan(entries, next, mainRec, cur = null) {
+  updatePlan(entries, next, mainRec, cur = null, info = new Map()) {
+    const pairs = sharedPairs(this.packlink.mainFilesOf(entries, mainRec), next.files);
+    const wins = secondWins(pairs, info);
+    const inLayer = new Set(Object.values(entries).filter((e) => layerOf(e) === 'pack2').map(entryKey).filter(Boolean));
+    // A copy you added or changed yourself is left alone, however new this version's is.
+    const yourOwn = (k) => {
+      const known = [pairs.get(k).main.sha1, pairs.get(k).second.sha1].filter(Boolean).map(sha);
+      return Object.values(entries).some((e) => entryKey(e) === k && (layerOf(e) === 'mine' || (layerOf(e) === 'pack' && e.sha1 && !known.includes(sha(e.sha1)))));
+    };
     const mainEntries = Object.entries(entries).filter(([, e]) => layerOf(e) === 'pack');
     const mainFiles = [...(mainRec?.files || []).filter((f) => f.type), ...mainEntries.map(([rel, e]) => ({ rel, source: e.source, projectId: e.projectId }))];
     const mainKeys = new Set(mainFiles.map(fileKey));
@@ -457,11 +476,18 @@ class SecondPack {
     const mainCovers = [];
     const yoursKept = [];
     const notAdded = [];
+    const newer = [];
     for (const f of next.files.filter((x) => x.type)) {
       const title = f.title || prettyName(f.rel);
       const own = f.sha1 && layerBySha.get(sha(f.sha1));
       if (own && !kept.has(own)) { kept.add(own); keep.push([own, packFileOf(f)]); continue; }
-      if (mainRels.has(f.rel) || mainKeys.has(fileKey(f)) || mainStems.has(fileStem(f.rel))) { mainCovers.push(title); continue; }
+      if (mainRels.has(f.rel) || mainKeys.has(fileKey(f)) || mainStems.has(fileStem(f.rel))) {
+        const k = projectKey(f);
+        if (!wins.has(k) || yourOwn(k)) mainCovers.push(title);
+        else if (inLayer.has(k)) add.push(f); // its own copy was in use: an ordinary update of it
+        else newer.push(title);
+        continue;
+      }
       const other = (f.sha1 && mineBy.get(`sha:${sha(f.sha1)}`)) || mineBy.get(fileKey(f)) || mineBy.get(`stem:${fileStem(f.rel)}`);
       if (other) { yoursKept.push({ title, yours: titleOf(other[1], other[0]) }); continue; }
       const k = [fileKey(f), `stem:${fileStem(f.rel)}`];
@@ -469,7 +495,7 @@ class SecondPack {
       add.push(f);
     }
     const remove = layer.map(([rel]) => rel).filter((rel) => !kept.has(rel));
-    return { keep, add, remove, mainCovers, yoursKept, notAdded };
+    return { keep, add, remove, mainCovers, yoursKept, notAdded, newer, lost: new Set(remove.map((rel) => entryKey(entries[rel])).filter(Boolean)) };
   }
 
   /** The second pack's installed version, exactly: its record, else its zip. `missing` says why neither could be read. */
@@ -498,8 +524,18 @@ class SecondPack {
     const [{ cur, missing }, next, mainNow] = await Promise.all([this.currentManifest(inst), this.packlink.manifestFor(p2, versionId), mainNext ? null : this.packlink.storedRecord(inst).catch(() => null)]);
     // With "Update both" the main pack's new version is what the second pack is worked out against.
     const mainRec = mainNext || mainNow;
-    const { entries, mainTakes } = this.projected(await this.packlink.freshEntries(instId), mainNext);
-    const plan = this.updatePlan(entries, next, mainRec, cur);
+    // (With "Update both" the main pack's review has just sorted the files, against its installed version.)
+    const now = mainNext ? await this.packlink.freshEntries(instId) : await this.entriesFor(inst, cur?.files.filter((f) => f.type));
+    const mainFiles = this.packlink.mainFilesOf(now, mainRec);
+    const info = await this.packlink.versionInfo(sharedPairs(mainFiles, next.files));
+    const { entries, mainTakes } = this.projected(now, mainNext, next, info);
+    const plan = this.updatePlan(entries, next, mainRec, cur, info);
+    // Mods both packs ship, as they will be once the second pack's own changes are made.
+    const after = Object.fromEntries(Object.entries(entries).filter(([rel]) => !plan.remove.includes(rel)));
+    for (const f of plan.add) after[after[f.rel] ? f.rel.replace('/', '/~') : f.rel] = virtualEntry(f, 'pack2');
+    const shared = sharedPlan(after, mainFiles, next.files, info, { lost: plan.lost });
+    // Rows of its own changes that aren't used because the main pack's copy is the newer one say so.
+    const mainNewer = new Map(shared.rows.filter((r) => r.use === 'pack' && r.state !== 'yours').map((r) => [r.key, r.usedVersion]));
     const layer = Object.entries(entries).filter(([rel, e]) => layerOf(e) === 'pack2' && contentType(rel));
     const from = cur || { files: layer.map(([rel, e]) => ({ rel, type: contentType(rel), sha1: e.sha1, source: e.source, projectId: e.projectId, versionId: e.versionId, title: e.title })), config: [] };
     const diff = comparePacks(from, next);
@@ -525,7 +561,11 @@ class SecondPack {
       mainConfigs: next.config.length - this.ownConfig(next, mainRec).config.length,
       exact: Boolean(cur), missing,
       plan: { add: plan.add.length, remove: plan.remove.length, keep: plan.keep.length },
-      blockedFiles: plan.add.filter((f) => f.blocked).map((f) => f.title || prettyName(f.rel)),
+      blockedFiles: [...plan.add, ...shared.bring.map((b) => b.file)].filter((f) => f.blocked).map((f) => f.title || prettyName(f.rel)),
+      shared: this.packlink.sharedRows(shared.rows, now),
+      ...(mainNewer.size ? { added: diff.added.map((r) => (mainNewer.has(r.key) ? { ...r, usesMain: mainNewer.get(r.key) } : r)), updated: diff.updated.map((r) => (mainNewer.has(r.key) ? { ...r, usesMain: mainNewer.get(r.key) } : r)) } : {}),
+      // main-pack mods this change brings back: the second pack's copy was in use and goes
+      mainReturns: shared.bring.filter((b) => b.layer === 'pack').map((b) => b.file.title || prettyName(b.file.rel)).sort(),
       mainCovers: plan.mainCovers.sort(), yoursKept: plan.yoursKept,
       keptDisabled, mainTakes,
       loader: sameLoader(pick.loader, inst.loader) ? null : { from: inst.loader, to: pick.loader, reason: pick.reason },
@@ -552,8 +592,10 @@ class SecondPack {
     const blocked = this.versionBlocked(inst, next);
     if (blocked) throw new Error(`${blocked} Nothing was changed.`);
     const mainRec = await this.packlink.storedRecord(inst).catch(() => null);
-    const entries = await this.packlink.freshEntries(instId);
-    const plan = this.updatePlan(entries, next, mainRec, cur);
+    const entries = made ? await this.packlink.freshEntries(instId) : await this.entriesFor(inst, cur?.files.filter((f) => f.type));
+    const mainFiles = this.packlink.mainFilesOf(entries, mainRec);
+    const info = await this.packlink.versionInfo(sharedPairs(mainFiles, next.files));
+    const plan = this.updatePlan(entries, next, mainRec, cur, info);
     if (expect && (Number(expect.add) !== plan.add.length || Number(expect.remove) !== plan.remove.length)) {
       throw new Error('The files changed since the review. Nothing was changed. Open it again.');
     }
@@ -609,14 +651,14 @@ class SecondPack {
     const done = [...downloads.filter((f) => !failed.has(f)), ...written];
     await this.instances.withIndex(instId, async (idx) => {
       for (const [rel, pf] of plan.keep) if (idx.files[rel]) { idx.files[rel].packFile = pf; delete idx.files[rel].packChanged; }
-      for (const f of done) idx.files[f.rel] = await this.layerEntry(idx.files[f.rel], f, safeJoin(gameDir, f.rel));
+      for (const f of done) idx.files[f.rel] = await this.packlink.layerEntry(idx.files[f.rel], f, safeJoin(gameDir, f.rel), 'pack2');
       idx.packLabels2 = { versionId: pack2.versionId, at: Date.now() };
     });
-    await this.modpacks.recordFailures(instId, errors.map(({ item: f, error }) => ({
-      path: f.rel, urls: f.urls, hashes: { sha1: f.sha1, sha512: f.sha512 }, size: f.size, source: f.source === 'curseforge' ? 'curseforge' : 'modrinth',
-      ...(f.source === 'curseforge' ? { cf: { projectId: f.projectId, versionId: f.versionId, title: f.title, versionName: f.versionName, icon: f.icon, type: f.type } } : {}),
-      packFile: packFileOf(f), error: describeError(error), at: Date.now(),
-    })), 'pack2');
+    // Mods both packs ship. A new copy that isn't here yet (blocked, or the download failed) replaces the main pack's once it is.
+    const coming = new Set([...blockedFiles, ...errors.map((e) => e.item)].map(projectKey).filter(Boolean));
+    const shared = sharedPlan(await this.packlink.freshEntries(instId), mainFiles, next.files, info, { lost: plan.lost, coming });
+    const replacesOf = (f) => shared.waiting.get(projectKey(f)) || [];
+    await this.modpacks.recordFailures(instId, errors.map(({ item: f, error }) => this.packlink.failureRecord(f, error, replacesOf(f))), 'pack2');
     let keptOff = 0;
     for (const f of done) {
       const keys = [`stem:${fileStem(f.rel)}`, f.projectId != null && f.source ? `${f.source}:${f.projectId}` : null].filter(Boolean);
@@ -624,32 +666,34 @@ class SecondPack {
     }
     await this.instances.update(instId, { pack2 });
     await this.packlink.saveRecord(instId, pack2, next, 'pack2');
+    const settled = await this.packlink.settle(instId, shared, { report: (p, msg) => report(0.95, msg) });
     // The newer loader build of the two packs (same Minecraft version and loader type).
     const pick = pickLoader(await this.mainLoader(inst), pack2.loader, { mainName: inst.pack.name, secondName: p2.name });
     const loaderChanged = !sameLoader(pick.loader, inst.loader);
     if (loaderChanged) await this.instances.update(instId, { loader: pick.loader });
-    const blockedOut = await this.blockedItems(gameDir, blockedFiles, warnings);
-    report(1, blockedFiles.length ? `${blockedFiles.length} files need a manual download` : 'Done');
+    const blockedOut = [...await this.packlink.blockedItems(gameDir, blockedFiles, warnings, 'pack2', replacesOf), ...settled.blocked];
+    report(1, blockedOut.length ? `${blockedOut.length} files need a manual download` : 'Done');
     return {
-      backup, added: done.map((f) => f.rel), removed: plan.remove, kept: plan.keep.length, configs: writeCfg.length, keptOff,
-      loader: loaderChanged ? pick.loader : null, warnings, failed: await this.modpacks.failedDownloads(instId), blocked: blockedOut,
+      backup, added: done.map((f) => f.rel), removed: plan.remove, kept: plan.keep.length, configs: writeCfg.length, keptOff, switched: settled.switched,
+      loader: loaderChanged ? pick.loader : null, warnings: [...warnings, ...settled.warnings], failed: await this.modpacks.failedDownloads(instId), blocked: blockedOut,
     };
   }
 
   // ---- "Update both" (v0.2.9) -----------------------------------------------------------------------
 
   /**
-   * The instance's files as they will be once the main pack is on `mainNext`: without the main pack's layer (its new files are in
-   * `mainNext`) and without the second pack's files the main pack now ships too (`mainTakes`: the main pack's copy wins, so they go).
-   * Without `mainNext`, the files as they are.
+   * The instance's files as they will be once the main pack is on `mainNext`: the main pack's layer replaced by its new files, and
+   * without the second pack's files the main pack's copy wins over (`mainTakes`: they go). Where the second pack's new version
+   * (`next`) has the newer copy, its file stays for its own step. Without `mainNext`, the files as they are.
    */
-  projected(entries, mainNext) {
+  projected(entries, mainNext, next = null, info = new Map()) {
     if (!mainNext) return { entries, mainTakes: [] };
-    const takes = new Set(additionsCoveredBy(entries, mainNext, new Set(), 'pack2'));
-    return {
-      entries: Object.fromEntries(Object.entries(entries).filter(([rel, e]) => layerOf(e) !== 'pack' && !takes.has(rel))),
-      mainTakes: [...takes].map((rel) => titleOf(entries[rel], rel)).sort(),
-    };
+    const wins = next ? secondWins(sharedPairs(mainNext.files, next.files), info) : new Set();
+    const takes = new Set(additionsCoveredBy(entries, mainNext, new Set(), 'pack2').filter((rel) => !wins.has(entryKey(entries[rel]))));
+    const out = Object.fromEntries(Object.entries(entries).filter(([rel, e]) => layerOf(e) !== 'pack' && !takes.has(rel)));
+    const skip = next ? shadowedRels(out, mainNext.files, next.files, info) : new Set();
+    for (const f of mainNext.files.filter((x) => x.type && !skip.has(x.rel))) out[out[f.rel] ? f.rel.replace('/', '/~') : f.rel] = virtualEntry(f, 'pack');
+    return { entries: out, mainTakes: [...takes].map((rel) => titleOf(entries[rel], rel)).sort() };
   }
 
   /** Why the main pack's version `m` can't be part of "Update both" (it moves the instance to another Minecraft version or loader type), or null. */
@@ -669,8 +713,9 @@ class SecondPack {
     const inst = await this.instances.get(instId);
     if (!hasSecondPack(inst)) throw new Error('This instance has no second modpack.');
     if (String(mainVersionId) === String(inst.pack.versionId)) throw new Error(`${inst.pack.name} ${inst.pack.versionName || ''} is the version you have.`.replace(/ {2,}/g, ' '));
-    const main = await this.packlink.preview(instId, mainVersionId);
     const mainNext = await this.packlink.manifestFor(inst.pack, mainVersionId);
+    const secondNext = await this.packlink.manifestFor(inst.pack2, secondVersionId);
+    const main = await this.packlink.preview(instId, mainVersionId, { secondNext });
     const second = await this.updatePreview(instId, secondVersionId, { mainNext });
     const blocked = { main: this.mainMoves(inst, mainNext), second: second.blocked || null };
     const pick = pickLoader(mainNext.loader, second.to.loader, { mainName: inst.pack.name, secondName: inst.pack2.name });
@@ -704,7 +749,8 @@ class SecondPack {
     if (blocked) throw new Error(`${blocked} Nothing was changed.`);
     if (expect) {
       const { cur } = await this.currentManifest(inst);
-      const plan = this.updatePlan(this.projected(await this.packlink.freshEntries(instId), mainNext).entries, next2, mainNext, cur);
+      const info = await this.packlink.versionInfo(sharedPairs(mainNext.files, next2.files));
+      const plan = this.updatePlan(this.projected(await this.packlink.freshEntries(instId), mainNext, next2, info).entries, next2, mainNext, cur, info);
       if (Number(expect.add) !== plan.add.length || Number(expect.remove) !== plan.remove.length) throw new Error('The files changed since the review. Nothing was changed. Open it again.');
     }
     report(0.015, 'Backing up');
@@ -717,7 +763,7 @@ class SecondPack {
     let r1;
     let r2;
     try {
-      r1 = await this.packlink.applyVersion(instId, mainVersionId, { action: 'update', exact: exactMain, removeCovered, keepCovered, backup, report: (p, msg) => report(0.02 + 0.6 * (p ?? 0), msg && `${packShortName(inst.pack.name)}: ${msg}`) });
+      r1 = await this.packlink.applyVersion(instId, mainVersionId, { action: 'update', exact: exactMain, removeCovered, keepCovered, backup, secondNext: next2, report: (p, msg) => report(0.02 + 0.6 * (p ?? 0), msg && `${packShortName(inst.pack.name)}: ${msg}`) });
       r2 = await this.applyVersion(instId, secondVersionId, { exact: exactSecond, backup, report: (p, msg) => report(0.62 + 0.37 * (p ?? 0), msg && `${packShortName(p2.name)}: ${msg}`) });
     } catch (e) {
       // Half an "Update both" is never left behind: the backup puts both packs back.
@@ -729,10 +775,13 @@ class SecondPack {
       throw new Error(`${whyOf(e)} Both packs were put back as they were.`);
     }
     report(1, 'Done');
+    // A main-pack file only the user can download isn't asked for where the second pack's newer copy stands in for it.
+    const pairs = sharedPairs(mainNext.files, next2.files);
+    const wins = secondWins(pairs, await this.packlink.versionInfo(pairs, { soft: true }));
     return {
-      ...r1, backup,
+      ...r1, backup, switched: r2.switched,
       warnings: [...(r1.warnings || []), ...(r2.warnings || [])],
-      blocked: [...(r1.blocked || []), ...(r2.blocked || [])],
+      blocked: [...(r1.blocked || []).filter((b) => !wins.has(projectKey(b))), ...(r2.blocked || [])],
       failed: r2.failed,
       secondResult: { added: r2.added, removed: r2.removed, kept: r2.kept, configs: r2.configs, keptOff: r2.keptOff },
       loader: r2.loader || null,

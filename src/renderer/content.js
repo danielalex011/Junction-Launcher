@@ -385,7 +385,7 @@ async function renderContentTab(inst, type, root, token) {
     const addBtn = type === 'mod' && pack2Missing
       ? h('button', { class: 'btn sm', type: 'button', style: { marginLeft: 'auto' }, title: `${missingText(pack2Missing)} of ${pack2Name} aren't in this instance yet. Shows what would be added first.`, onclick: () => addMissingDialog(inst, refresh) }, icon('download', 14), `Add missing files (${pack2Missing.files || pack2Missing.configs})`)
       : null;
-    if (origin === 'all' && pack2Name && (pack2.length || addBtn)) out.push(groupRow(`From ${pack2Name}`, pack2.length, 'Second pack, locked: the main pack wins where both have a file.', addBtn));
+    if (origin === 'all' && pack2Name && (pack2.length || addBtn)) out.push(groupRow(`From ${pack2Name}`, pack2.length, 'Second pack, locked. A mod both packs ship is listed with the pack whose newer copy is used.', addBtn));
     for (const it of pack2) out.push(packRow(it));
     if (origin === 'all' && pack.length) out.push(groupRow(`From ${packName}`, pack.length, 'Locked: they change with pack updates. You can still turn them off.'));
     for (const it of pack) out.push(packRow(it));
