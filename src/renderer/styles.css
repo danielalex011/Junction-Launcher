@@ -21,6 +21,7 @@
   --selection: #3a4a8a; --scroll: #252a33; --log-bg: #0b0d10;
   --t-bg: #111317; --t-sidebar: #171a20; --t-panel: #171a20; --t-panel-2: #1d2128; --t-panel-3: #252a33;
   --font-body: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Inter", Roboto, sans-serif; --font-head: inherit;
+  --dev-badge: #ffcc33; --dev-badge-ink: #15181f; /* Junction Dev's DEV badge: the same yellow in every theme, like its icon */
   --radius: 10px;
   --radius-sm: 7px;
   font-family: var(--font-body);
@@ -44,6 +45,8 @@ a { color: var(--accent); }
 #sidebar { background: var(--sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 16px 12px 12px; gap: 6px; min-height: 0; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: .2px; padding: 4px 8px 16px; color: var(--accent); }
 .brand span { color: var(--text); }
+.brand .dev-badge { font: 800 10px/1 var(--font-body); letter-spacing: .6px; padding: 3px 5px; border-radius: 4px; background: var(--dev-badge); color: var(--dev-badge-ink); }
+body.sb-compact .brand .dev-badge { position: absolute; transform: translate(12px, 12px); font-size: 8px; padding: 2px 3px; }
 #nav { display: flex; flex-direction: column; gap: 2px; }
 .nav-btn { display: flex; align-items: center; gap: 10px; background: none; border: 0; padding: 9px 10px; border-radius: var(--radius-sm); color: var(--muted); cursor: pointer; text-align: left; font-weight: 500; }
 .nav-btn:hover { background: var(--panel-2); color: var(--text); }

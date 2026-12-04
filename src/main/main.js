@@ -46,6 +46,20 @@ const { notificationFor } = require('../core/notify');
 
 const VERSION = require('../../package.json').version;
 const { UpdateManager, selfUpdateSupport } = require('../core/updates');
+const { identityFor, displayVersion, shareCryptoKey, profileInUse } = require('../core/identity');
+const { acquireDataLock, alreadyOpenMessage } = require('../core/datalock');
+
+// Release or dev build (npm run deploy:dev). The dev build is "Junction Dev": its own name, Windows app ID and Electron profile
+// folder (%APPDATA%\Junction Dev, which also gives it its own single-instance lock), but the release's data folder and encryption key.
+const IDENTITY = identityFor({ packaged: app.isPackaged, exePath: app.getPath('exe') });
+const RELEASE_PROFILE = path.join(app.getPath('appData'), 'Junction');
+const DEV_DATA = IDENTITY.dev && !app.commandLine.hasSwitch('user-data-dir') ? path.join(RELEASE_PROFILE, 'data') : null;
+if (DEV_DATA) {
+  app.setName(IDENTITY.name);
+  app.setPath('userData', path.join(app.getPath('appData'), IDENTITY.name));
+  try { shareCryptoKey(RELEASE_PROFILE, app.getPath('userData')); } catch (e) { console.error(`Could not share the encryption key with the release: ${e.message}`); }
+}
+const APP_ICON = path.join(__dirname, '..', 'renderer', IDENTITY.icon);
 let win = null;
 const bgDir = () => path.join(ctx.root, 'appearance'); // the chosen background picture (copied here)
 let ctx; let accounts; let skins; let instances; let sources; let content; let templates; let modpacks; let home; let news; let packlink; let errorLog;
@@ -70,7 +84,7 @@ function dataRoot() {
   const exeDir = path.dirname(app.getPath('exe'));
   if (fs.existsSync(path.join(exeDir, 'portable.txt'))) return path.join(exeDir, 'JunctionData');
   if (process.env.JUNCTION_DATA) return process.env.JUNCTION_DATA;
-  return path.join(app.getPath('userData'), 'data');
+  return DEV_DATA || path.join(app.getPath('userData'), 'data');
 }
 
 let encryptionAvailable = false;
@@ -157,6 +171,9 @@ function registerIpc() {
     totalMemMB: Math.floor(os.totalmem() / 1024 / 1024),
     canTranslucent: canTranslucent(),
     devBuild: isDevBuild(), // dev builds (npm start, deploy:dev) show the Advanced sign-in and CurseForge fields
+    appName: IDENTITY.name, // "Junction Dev" in a deploy:dev folder
+    devIdentity: IDENTITY.dev,
+    displayVersion: displayVersion(VERSION, IDENTITY), // 0.2.5-dev there
   }));
   handle('updates:state', async () => selfUpdates.state);
   handle('updates:check', async () => selfUpdates.check({ manual: true }));
@@ -872,6 +889,20 @@ function isDevBuild() {
   try { return fs.existsSync(path.join(path.dirname(app.getPath('exe')), 'dev-build.txt')); } catch { return false; }
 }
 
+/**
+ * Dev build only: Windows shows notifications only for an app ID that a Start menu shortcut carries. The release's installer makes
+ * that shortcut; for Junction Dev this keeps "Junction Dev" in the Start menu pointing at this exe.
+ */
+function ensureDevStartMenuShortcut() {
+  const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', `${IDENTITY.name}.lnk`);
+  const exe = app.getPath('exe');
+  try {
+    const cur = fs.existsSync(lnk) ? shell.readShortcutLink(lnk) : null;
+    if (cur && cur.target === exe && cur.appUserModelId === IDENTITY.appUserModelId) return;
+    shell.writeShortcutLink(lnk, cur ? 'replace' : 'create', { target: exe, cwd: path.dirname(exe), appUserModelId: IDENTITY.appUserModelId, description: 'Junction Dev (built from source)', icon: exe, iconIndex: 0 });
+  } catch (e) { console.error(`Start menu shortcut: ${e.message}`); }
+}
+
 /** Windows 11 22H2 or newer: the only place the window material (Mica) exists. */
 function canTranslucent() { return process.platform === 'win32' && Number(os.release().split('.')[2]) >= 22621; }
 
@@ -894,8 +925,8 @@ function createWindow() {
     minHeight: 640,
     backgroundColor: see ? '#00000000' : windowBackground(look),
     ...(see ? { backgroundMaterial: 'mica' } : {}),
-    title: 'Junction',
-    icon: path.join(__dirname, '..', 'renderer', 'icon.png'),
+    title: IDENTITY.name,
+    icon: APP_ICON,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -905,6 +936,7 @@ function createWindow() {
       spellcheck: false,
     },
   });
+  if (IDENTITY.dev) win.on('page-title-updated', (e) => e.preventDefault()); // the page says "Junction"; keep "Junction Dev"
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (isHttpUrl(url)) shell.openExternal(url);
     return { action: 'deny' };
@@ -955,8 +987,18 @@ app.on('open-file', (e, file) => {
 });
 
 app.whenReady().then(async () => {
-  if (process.platform === 'win32') app.setAppUserModelId('dk.junction.launcher'); // needed for Windows notifications
+  if (process.platform === 'win32') app.setAppUserModelId(IDENTITY.appUserModelId); // needed for Windows notifications; the dev build's own keeps the taskbar apart
   Menu.setApplicationMenu(null);
+  // One Junction per data folder: the release and the dev build share it, so the second one says so and doesn't start.
+  const lock = await acquireDataLock(dataRoot(), { name: IDENTITY.name }).catch((e) => { console.error(`Data folder lock: ${e.message}`); return { ok: true }; });
+  let holder = lock.ok ? null : (lock.holder || { name: 'Junction' });
+  if (!holder && DEV_DATA && profileInUse(RELEASE_PROFILE)) holder = { name: 'Junction' }; // a release from before this lock existed
+  if (holder) {
+    dialog.showMessageBoxSync({ type: 'info', title: IDENTITY.name, message: alreadyOpenMessage(holder), detail: 'Junction and Junction Dev use the same instances, accounts and settings, so only one of them can be open at a time.', buttons: ['OK'], noLink: true });
+    app.quit();
+    return;
+  }
+  if (DEV_DATA && process.platform === 'win32') ensureDevStartMenuShortcut();
   encryptionAvailable = await safeStorage.isAsyncEncryptionAvailable().catch(() => false);
   // Dev hook for automated UI screenshots: swap in a fake network.
   const fetchImpl = process.env.JUNCTION_FETCH_MOCK ? require(process.env.JUNCTION_FETCH_MOCK) : undefined;
@@ -978,7 +1020,7 @@ app.whenReady().then(async () => {
     send('task:update', t);
     const note = notificationFor(t, ctx.settings, Boolean(win && !win.isDestroyed() && win.isFocused()));
     if (note && Notification.isSupported()) {
-      const n = new Notification({ ...note, icon: path.join(__dirname, '..', 'renderer', 'icon.png') });
+      const n = new Notification({ ...note, icon: APP_ICON });
       n.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); } });
       n.show();
     }

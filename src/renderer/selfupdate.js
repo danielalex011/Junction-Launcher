@@ -59,7 +59,9 @@ function selfUpdateSection(s, info, auto) {
   const supported = selfUpdateState ? selfUpdateState.supported : true;
   if (!supported) {
     body.replaceChildren(
-      h('p', null, `You have Junction ${info.version}. This copy does not update itself. New versions are on the Releases page.`),
+      h('p', null, info.devIdentity
+        ? `You have ${info.appName} ${info.displayVersion}, built from source. It never updates itself: run npm run deploy:dev for a new build.`
+        : `You have Junction ${info.version}. This copy does not update itself. New versions are on the Releases page.`),
       h('button', { class: 'btn', type: 'button', onclick: () => call('shell:open', `${REPO_URL}/releases`) }, icon('external', 14), 'Open the Releases page'));
   } else {
     body.replaceChildren(

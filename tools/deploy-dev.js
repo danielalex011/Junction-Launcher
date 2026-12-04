@@ -1,6 +1,9 @@
 'use strict';
-// Fast dev deploy (Windows): build the unpacked app once, put it in the maintainer's
-// dev folder, and refresh the "Junction" shortcut on the desktop.
+// Fast dev deploy (Windows): build the unpacked app once as "Junction Dev", put it in the maintainer's
+// dev folder, and refresh the "Junction Dev" shortcut on the desktop (an older "Junction" shortcut that
+// points into the dev folder is renamed; one that points at the installed release is left alone).
+// The build gets its own name, exe ("Junction Dev.exe") and DEV icon through --config overrides and its own
+// output folder (dist/dev), so dist:win and dist/win-unpacked never see any of it.
 //
 //   npm run deploy:dev
 //
@@ -12,7 +15,12 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const DIST_UNPACKED = path.join(ROOT, 'dist', 'win-unpacked');
+const DEV_NAME = 'Junction Dev';
+const EXE = `${DEV_NAME}.exe`;
+const OLD_EXE = 'Junction.exe'; // dev folders made before 0.2.5
+const DIST_UNPACKED = path.join(ROOT, 'dist', 'dev', 'win-unpacked');
+// Only for this build; package.json stays as it is (that's what dist:win uses).
+const BUILDER_ARGS = ['--win', '--dir', `--config.productName=${DEV_NAME}`, '--config.win.icon=build/icon-dev.png', '--config.directories.output=dist/dev'];
 const LOCK = path.join(os.tmpdir(), 'junction-deploy-dev.lock');
 const VERSION = require('../package.json').version;
 
@@ -54,14 +62,14 @@ function checkTargetIsSafe(target) {
   if (isInside(ROOT, target) || isInside(target, ROOT)) fail(`The dev folder can't be inside the project (or contain it): ${target}`);
   if (!fs.existsSync(target)) return;
   const entries = fs.readdirSync(target);
-  if (entries.length && !fs.existsSync(path.join(target, 'Junction.exe'))) {
-    fail(`${target} isn't empty and doesn't contain Junction.exe, so it doesn't look like a previous Junction build. I won't wipe it.\nPick an empty folder (JUNCTION_DEV_DIR) or clear it yourself.`);
+  if (entries.length && !fs.existsSync(path.join(target, EXE)) && !fs.existsSync(path.join(target, OLD_EXE))) {
+    fail(`${target} isn't empty and doesn't contain ${EXE}, so it doesn't look like a previous Junction build. I won't wipe it.\nPick an empty folder (JUNCTION_DEV_DIR) or clear it yourself.`);
   }
 }
 
-/** Is a Junction.exe from the dev folder (or from dist) running? */
+/** Is a Junction from the dev folder (or from dist/dev) running? */
 function runningJunction(target) {
-  const out = powershell("Get-CimInstance Win32_Process -Filter \"Name='Junction.exe'\" | Select-Object ProcessId,ExecutablePath | ConvertTo-Json -Compress");
+  const out = powershell(`Get-CimInstance Win32_Process -Filter "Name='${EXE}' OR Name='${OLD_EXE}'" | Select-Object ProcessId,ExecutablePath | ConvertTo-Json -Compress`);
   return jsonList(out).filter((p) => p.ExecutablePath && (isInside(p.ExecutablePath, target) || isInside(p.ExecutablePath, DIST_UNPACKED)));
 }
 
@@ -104,7 +112,7 @@ function build() {
   try { cli = require.resolve('electron-builder/cli.js', { paths: [ROOT] }); } catch { fail('electron-builder isn\'t installed. Run npm install first.'); }
   return new Promise((resolve, reject) => {
     // One build, directly through node: no shell, no zip, no installer.
-    const child = spawn(process.execPath, [cli, '--win', '--dir'], {
+    const child = spawn(process.execPath, [cli, ...BUILDER_ARGS], {
       cwd: ROOT, stdio: 'inherit', env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false' },
     });
     child.on('error', reject);
@@ -112,29 +120,33 @@ function build() {
   });
 }
 
-function refreshShortcut(exe) {
+/** Desktop shortcut "Junction Dev.lnk". An old "Junction.lnk" is renamed only when it points into the dev folder (the release's stays). */
+function refreshShortcut(exe, target) {
   return powershell([
     '$desktop = [Environment]::GetFolderPath("Desktop")',
-    '$lnk = Join-Path $desktop "Junction.lnk"',
-    '$s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)',
+    '$wsh = New-Object -ComObject WScript.Shell',
+    '$old = Join-Path $desktop "Junction.lnk"',
+    '$lnk = Join-Path $desktop ($env:JD_NAME + ".lnk")',
+    'if (Test-Path -LiteralPath $old) { $t = $wsh.CreateShortcut($old).TargetPath; if ($t -and $t.ToLower().StartsWith($env:JD_DIR.ToLower())) { if (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $old } else { Move-Item -LiteralPath $old -Destination $lnk } } }',
+    '$s = $wsh.CreateShortcut($lnk)',
     '$s.TargetPath = $env:JD_EXE',
     '$s.WorkingDirectory = Split-Path $env:JD_EXE',
     '$s.IconLocation = "$($env:JD_EXE),0"',
-    '$s.Description = "Junction (dev build)"',
+    '$s.Description = "Junction Dev (built from source)"',
     '$s.Save()',
     '$lnk',
-  ].join('; '), { JD_EXE: exe });
+  ].join('; '), { JD_EXE: exe, JD_NAME: DEV_NAME, JD_DIR: path.resolve(target) + path.sep });
 }
 
 async function main() {
   if (process.platform !== 'win32') fail('deploy:dev is for Windows only.');
   const target = targetDir();
-  console.log(`Junction ${VERSION} -> ${target}`);
+  console.log(`${DEV_NAME} ${VERSION}-dev -> ${target}`);
   checkTargetIsSafe(target);
 
   const running = runningJunction(target);
   if (running.length) {
-    fail(`Junction is running (process ${running.map((p) => p.ProcessId).join(', ')}). Close Junction first, then run npm run deploy:dev again.\nI never close it for you.`);
+    fail(`${DEV_NAME} is running (process ${running.map((p) => p.ProcessId).join(', ')}). Close ${DEV_NAME} first, then run npm run deploy:dev again.\nI never close it for you.`);
   }
   const builds = runningBuilds();
   if (builds.length) {
@@ -142,17 +154,17 @@ async function main() {
   }
   acquireLock();
 
-  console.log('\nCleaning dist\\win-unpacked…');
+  console.log('\nCleaning dist\\dev\\win-unpacked…');
   await removeWithRetries(DIST_UNPACKED);
 
-  console.log('\nBuilding (electron-builder --win --dir)…\n');
+  console.log(`\nBuilding ${DEV_NAME} (electron-builder ${BUILDER_ARGS.join(' ')})…\n`);
   await build();
-  const builtExe = path.join(DIST_UNPACKED, 'Junction.exe');
+  const builtExe = path.join(DIST_UNPACKED, EXE);
   if (!fs.existsSync(builtExe)) fail(`The build finished but ${builtExe} is missing.`);
 
   // Re-check: someone may have started Junction while the build ran.
   const again = runningJunction(target);
-  if (again.length) fail(`Junction was started while building (process ${again.map((p) => p.ProcessId).join(', ')}). Close it and run npm run deploy:dev again; the new build is ready in dist\\win-unpacked.`);
+  if (again.length) fail(`${DEV_NAME} was started while building (process ${again.map((p) => p.ProcessId).join(', ')}). Close it and run npm run deploy:dev again; the new build is ready in dist\\dev\\win-unpacked.`);
 
   console.log(`\nReplacing the contents of ${target}…`);
   fs.mkdirSync(target, { recursive: true });
@@ -161,16 +173,19 @@ async function main() {
   // Marks this folder as a dev build (Settings then shows the Advanced sign-in / CurseForge fields). Written next to the exe, after the copy:
   // dist:win never makes this file. (Don't pass --config.extraMetadata to electron-builder for this: it rewrites package.json on disk.)
   fs.writeFileSync(path.join(target, 'dev-build.txt'), 'This folder is a Junction dev build made by npm run deploy:dev.\n');
-  const exe = path.join(target, 'Junction.exe');
+  const exe = path.join(target, EXE);
   if (!fs.existsSync(exe)) fail(`Copy finished but ${exe} is missing.`);
 
-  const lnk = refreshShortcut(exe);
-  console.log(`\nDeployed Junction ${VERSION}`);
+  const lnk = refreshShortcut(exe, target);
+  console.log(`\nDeployed ${DEV_NAME} ${VERSION}-dev`);
   console.log(`  folder:   ${target}`);
   console.log(`  shortcut: ${lnk}`);
 }
 
-process.on('exit', releaseLock);
-main().catch((e) => {
-  if (!e.handled) { console.error(`\nDeploy failed: ${e.message}\n`); process.exitCode = 1; }
-});
+module.exports = { BUILDER_ARGS, DEV_NAME, EXE };
+if (require.main === module) {
+  process.on('exit', releaseLock);
+  main().catch((e) => {
+    if (!e.handled) { console.error(`\nDeploy failed: ${e.message}\n`); process.exitCode = 1; }
+  });
+}

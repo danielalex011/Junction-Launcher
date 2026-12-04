@@ -407,7 +407,7 @@ function settingsAbout(s, info, auto) {
   }).catch((e) => { if (setHere(licenses)) licenses.replaceChildren(h('div', { class: 'hint' }, e.message)); });
 
   return [
-    h('div', { class: 'section' }, h('h3', null, `Junction ${info.version}`),
+    h('div', { class: 'section' }, h('h3', null, `${info.appName || 'Junction'} ${info.displayVersion || info.version}`),
       h('p', null, 'A Minecraft launcher for Modrinth and CurseForge. No ads, no telemetry.'),
       h('label', { class: 'field', style: { maxWidth: '320px' } }, 'Update channel',
         select(CHANNELS, s.updateChannel || 'alpha', (v) => auto.queue({ updateChannel: v })),

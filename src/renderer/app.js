@@ -92,6 +92,13 @@ window.addEventListener('keydown', (e) => {
 
 on('app:openFiles', (files) => { for (const f of files) importPackFile(f); });
 
+/** Junction Dev (npm run deploy:dev): a DEV badge by the sidebar logo and its own page title, so it can't be mistaken for the release. */
+function markDevBuild() {
+  document.title = state.info.appName;
+  const brand = document.querySelector('#sidebar .brand');
+  if (brand && !brand.querySelector('.dev-badge')) brand.append(h('b', { class: 'dev-badge', title: `${state.info.appName} ${state.info.displayVersion}` }, 'DEV'));
+}
+
 (async function init() {
   try {
     state.info = await call('app:info');
@@ -99,6 +106,7 @@ on('app:openFiles', (files) => { for (const f of files) importPackFile(f); });
   } catch (e) {
     toast(e.message, 'error');
   }
+  if (state.info?.devIdentity) markDevBuild();
   applyAppearance();
   renderNav();
   renderAccountChip();
