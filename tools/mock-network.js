@@ -160,6 +160,37 @@ const lanProject = {
   description: 'Cosy caves, warm light, a tested set of mods.', downloads: 310000, followers: 2400, categories: ['adventure', 'exploration', 'quests'], loaders: ['fabric'], game_versions: ['26.1.2'],
   gallery: [{ url: 'https://cdn.modrinth.com/data/LANTERN/images/banner.png', title: 'Lantern-lit caves', featured: true }],
 };
+// ---- "Ember Pack": a second modpack for the same Minecraft (26.1.2) and loader type (Fabric) as Lantern, on a newer loader build
+// (0.17.5). It shares Sodium 0.6.0 with Lantern 4.1.9 (the same file), has Zoomify in another version (Lantern's wins), its own
+// mods, an override jar, a resource pack and configs (one of them, lantern.toml, Lantern ships too). For two-pack instances.
+const EMBER_MODS = [['AANobbMI', 'sodium', 'Sodium', '0.6.0'], ['EMBCORE', 'embercore', 'Ember Core', '1.0'], ['EMBTOOL', 'embertools', 'Ember Tools', '2.0'], ['ZOOMR', 'zoomify', 'Zoomify', '2.15']];
+let emberBuf = null;
+const emberPack = () => {
+  if (emberBuf) return emberBuf;
+  const zip = new AdmZip();
+  const files = EMBER_MODS.map(([pid, modId, name, ver]) => {
+    const buf = lanJar(modId, name, ver);
+    const url = `https://cdn.modrinth.com/data/${pid}/versions/${lanVid(pid, ver)}/${modId}-${ver}.jar`;
+    lanFiles[url] = buf;
+    return { path: `mods/${modId}-${ver}.jar`, hashes: { sha1: sha(buf, 'sha1'), sha512: sha(buf, 'sha512') }, downloads: [url], fileSize: buf.length, env: { client: 'required', server: 'required' } };
+  });
+  zip.addFile('modrinth.index.json', Buffer.from(JSON.stringify({ formatVersion: 1, game: 'minecraft', versionId: '1.0', name: 'Ember Pack', dependencies: { minecraft: '26.1.2', 'fabric-loader': '0.17.5' }, files })));
+  zip.addFile('overrides/mods/ember-extras-1.0.jar', stable(fabricJar('emberextras', 'Ember Extras', '1.0', { authors: ['Ember Team'] })));
+  zip.addFile('overrides/resourcepacks/ember-ui.zip', Buffer.from('ember ui v1'));
+  zip.addFile('overrides/config/ember.toml', Buffer.from('embers = 3'));
+  zip.addFile('overrides/config/lantern.toml', Buffer.from('difficulty = "peaceful"'));
+  emberBuf = stable(zip);
+  return emberBuf;
+};
+const emberVersion = () => {
+  const buf = emberPack();
+  return {
+    id: 'emb10', project_id: 'EMBER', name: 'Ember Pack 1.0', version_number: '1.0', game_versions: ['26.1.2'], loaders: ['fabric'], version_type: 'release', date_published: daysAgo(10), dependencies: [],
+    files: [{ url: 'https://cdn.modrinth.com/data/EMBER/versions/emb10/ember-1.0.mrpack', filename: 'ember-1.0.mrpack', hashes: { sha1: sha(buf, 'sha1'), sha512: sha(buf, 'sha512') }, size: buf.length, primary: true }],
+  };
+};
+const emberProject = { id: 'EMBER', slug: 'ember-pack', title: 'Ember Pack', project_type: 'modpack', icon_url: null, team: 'team-lantern', description: 'Warm add-ons for Lantern.', downloads: 4200, followers: 30, loaders: ['fabric'], game_versions: ['26.1.2'] };
+
 let lanBanner = null;
 const lanternBanner = () => (lanBanner = lanBanner || makePng(96, 54, (x, y) => [40 + x * 1.6, 30 + y * 1.2, 90 + ((x * y) % 60), 255].map((v, i) => (i < 3 ? Math.min(255, Math.round(v)) : v))));
 
@@ -193,7 +224,12 @@ module.exports = async (url, opts = {}) => {
   const lanArchive = url.match(/^https:\/\/cdn\.modrinth\.com\/data\/LANTERN\/versions\/(lan\d+)\/lantern-([\d.]+)\.mrpack$/);
   if (lanArchive) return new Response(lanterPack(lanArchive[2]));
   if (url === 'https://cdn.modrinth.com/data/LANTERN/images/banner.png') return new Response(lanternBanner(), { headers: { 'content-type': 'image/png' } });
-  if (lanFiles[url] || /\/versions\/[a-z]+-\d+\//.test(url)) { for (const pv of Object.keys(LANTERN_MODS)) lanterPack(pv); if (lanFiles[url]) return new Response(lanFiles[url]); }
+  // Ember Pack (a second pack for Lantern instances)
+  if (url === 'https://api.modrinth.com/v2/project/EMBER') return json(emberProject);
+  if (url.startsWith('https://api.modrinth.com/v2/project/EMBER/version')) return json([emberVersion()]);
+  if (url === 'https://api.modrinth.com/v2/version/emb10') return json(emberVersion());
+  if (url === 'https://cdn.modrinth.com/data/EMBER/versions/emb10/ember-1.0.mrpack') return new Response(emberPack());
+  if (lanFiles[url] || /\/versions\/[a-z]+-\d+\//.test(url)) { for (const pv of Object.keys(LANTERN_MODS)) lanterPack(pv); emberPack(); if (lanFiles[url]) return new Response(lanFiles[url]); }
   const teams = url.match(/api\.modrinth\.com\/v2\/teams\?ids=(.+)$/);
   if (teams) return json(JSON.parse(decodeURIComponent(teams[1])).map((t) => [{ team_id: t, role: 'Owner', is_owner: true, user: { username: TEAM_OWNERS[t] || 'someone' } }]));
   const vids = url.match(/api\.modrinth\.com\/v2\/versions\?ids=(.+)$/);

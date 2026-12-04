@@ -1,0 +1,404 @@
+'use strict';
+// A second linked modpack (v0.2.7): its own locked layer (layerOf 'pack2'), converting a template layer (exact matches only,
+// labels only), "Add missing files" with its own review, the main pack winning overlaps, the newer loader build, Undo of the
+// newest backup only, unlinking. Plus one test per place that used to read `fromPack` directly and now goes through layerOf.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { createContext } = require('../src/core/context');
+const { Instances, layerOf, hasSecondPack } = require('../src/core/instances');
+const { createSources } = require('../src/core/sources');
+const { ContentManager } = require('../src/core/content/manager');
+const { Modpacks } = require('../src/core/content/modpacks');
+const { PackLink, pickLoader, additionsCoveredBy } = require('../src/core/content/packlink');
+const { SecondPack } = require('../src/core/content/secondpack');
+const { Templates } = require('../src/core/content/templates');
+const { tmpDir, fabricJar } = require('./helpers');
+const mock = require('../tools/mock-network');
+
+const ROOT = path.join(__dirname, '..');
+
+/**
+ * Lantern Pack 4.1.9 (main) with a template "Ember Pack" on top, the way Junction made "pack + template" instances before
+ * v0.2.7: Ember Core 1.0 (byte for byte Ember Pack's), Ember Tools 1.9 (Ember Pack has 2.0), plus mine.jar you added yourself.
+ * An "Ember Pack" instance is linked to Ember Pack 1.0, so the template's pack can be found by name.
+ */
+async function setup() {
+  const ctx = await createContext(tmpDir(), { fetchImpl: mock });
+  const instances = new Instances(ctx);
+  const sources = createSources(ctx);
+  const content = new ContentManager(ctx, instances, sources);
+  const modpacks = new Modpacks(ctx, instances, content, sources);
+  const packs = new PackLink(ctx, instances, content, modpacks, sources);
+  const templates = new Templates(ctx, instances, content);
+  const second = new SecondPack(ctx, instances, content, modpacks, sources, packs, templates);
+  const ember = (await modpacks.installFromSource({ source: 'modrinth', projectId: 'EMBER', versionId: 'emb10' })).instance;
+  await packs.label(ember.id);
+  const main = (await modpacks.installFromSource({ source: 'modrinth', projectId: 'LANTERN', versionId: 'lan419' })).instance;
+  await packs.label(main.id);
+  const mods = path.join(instances.gameDir(main.id), 'mods');
+  fs.copyFileSync(path.join(instances.gameDir(ember.id), 'mods', 'embercore-1.0.jar'), path.join(mods, 'embercore-1.0.jar'));
+  fs.writeFileSync(path.join(mods, 'embertools-1.9.jar'), fabricJar('embertools', 'Ember Tools', '1.9'));
+  fs.writeFileSync(path.join(mods, 'mine.jar'), fabricJar('minemod', 'Mine', '1.0'));
+  await instances.listContent(main.id, 'mod');
+  const tpl = { id: 'ember-pack', name: 'Ember Pack' };
+  await instances.withIndex(main.id, (idx) => {
+    idx.files['mods/embercore-1.0.jar'].fromTemplate = tpl;
+    idx.files['mods/embertools-1.9.jar'].fromTemplate = tpl;
+  });
+  fs.mkdirSync(templates.dirOf('ember-pack'), { recursive: true });
+  fs.writeFileSync(path.join(templates.dirOf('ember-pack'), 'template.json'), JSON.stringify({ id: 'ember-pack', name: 'Ember Pack', created: 1, mcVersion: '26.1.2', loader: { type: 'fabric' }, include: {}, content: { mod: [], resourcepack: [], shader: [] }, files: [], skipped: [] }));
+  await instances.update(main.id, { template: tpl });
+  return { ctx, instances, sources, content, modpacks, packs, templates, second, id: main.id, emberId: ember.id, gd: instances.gameDir(main.id) };
+}
+
+const ref = { source: 'modrinth', projectId: 'EMBER', versionId: 'emb10', name: 'Ember Pack' };
+const index = (s, id = s.id) => JSON.parse(fs.readFileSync(path.join(s.instances.instDir(id), 'content.json'), 'utf8'));
+
+function snapshot(dir) {
+  const out = {};
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else out[path.relative(dir, p)] = `${crypto.createHash('sha1').update(fs.readFileSync(p)).digest('hex')}@${fs.statSync(p).mtimeMs}`;
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+async function converted() {
+  const s = await setup();
+  await s.second.convert(s.id, ref);
+  return s;
+}
+
+// ------------------------------------------------------------------ pure parts
+test('layerOf: the main pack wins, then the second pack, the rest is yours; hasSecondPack needs a linked main pack', () => {
+  assert.equal(layerOf({ fromPack: true, fromPack2: true }), 'pack');
+  assert.equal(layerOf({ fromPack2: true }), 'pack2');
+  assert.equal(layerOf({ fromTemplate: { id: 'x' } }), 'mine');
+  assert.equal(layerOf(null), 'mine');
+  assert.equal(layerOf({ fromPack: false, layer: 'pack2' }), 'pack2', 'a summary item that only carries its layer');
+  const pack = { source: 'modrinth', projectId: 'A', versionId: '1' };
+  assert.equal(hasSecondPack({ pack, pack2: { source: 'curseforge', projectId: 5 } }), true);
+  assert.equal(hasSecondPack({ pack: null, pack2: { source: 'curseforge', projectId: 5 } }), false);
+  assert.equal(hasSecondPack({ pack, pack2: { source: 'file' } }), false);
+});
+
+test('pickLoader: same loader type, the newer build of the two wins and says why', () => {
+  const main = { type: 'neoforge', version: '21.1.180' };
+  const p = pickLoader(main, { type: 'neoforge', version: '21.1.200' }, { mainName: 'ATS', secondName: 'New World' });
+  assert.deepEqual([p.loader.version, p.from], ['21.1.200', 'pack2']);
+  assert.match(p.reason, /New World needs 21\.1\.200, newer than ATS's 21\.1\.180/);
+  assert.equal(pickLoader(main, { type: 'neoforge', version: '21.1.90' }).from, 'pack', 'an older second build: the main one stays');
+  assert.match(pickLoader(main, { type: 'neoforge', version: '21.1.180' }).reason, /Both packs/);
+  assert.equal(pickLoader(main, { type: 'fabric', version: '9' }).loader, main, 'another loader type never mixes in');
+});
+
+test('additionsCoveredBy layer "pack2": the second pack\'s copies of what the main pack ships (the main pack wins)', () => {
+  const manifest = { files: [{ rel: 'mods/zoomify-2.14.jar', type: 'mod', source: 'modrinth', projectId: 'ZOOMR' }] };
+  const entries = {
+    'mods/zoomify-2.15.jar': { fromPack2: true, source: 'modrinth', projectId: 'ZOOMR' },
+    'mods/zoomify-2.13.jar': { source: 'modrinth', projectId: 'ZOOMR' },
+  };
+  assert.deepEqual(additionsCoveredBy(entries, manifest, new Set(), 'pack2'), ['mods/zoomify-2.15.jar']);
+  assert.deepEqual(additionsCoveredBy(entries, manifest), ['mods/zoomify-2.13.jar'], 'the default still means your additions only');
+});
+
+// ------------------------------------------------------------------ converting a template layer
+test('candidates: an older template is matched by name to a linked instance; a new one says which pack it came from', async () => {
+  const s = await setup();
+  const c = await s.second.candidates(s.id);
+  assert.equal(c.length, 1);
+  assert.deepEqual([c[0].projectId, c[0].versionId, c[0].via, c[0].instanceName], ['EMBER', 'emb10', 'instance', 'Ember Pack']);
+  // A template saved from a linked instance remembers its pack (v0.2.7): found without an instance to match.
+  const saved = await s.templates.save(s.emberId, { name: 'Ember saved' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.templates.dirOf(saved.id), 'template.json'), 'utf8')).sourcePack, { source: 'modrinth', projectId: 'EMBER', versionId: 'emb10', name: 'Ember Pack', versionName: '1.0' });
+  const f = path.join(s.templates.dirOf('ember-pack'), 'template.json');
+  fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), name: 'Renamed', sourcePack: { source: 'modrinth', projectId: 'EMBER', versionId: 'emb10', name: 'Ember Pack', versionName: '1.0' } }));
+  await s.instances.update(s.id, { template: { id: 'ember-pack', name: 'Renamed' } });
+  const c2 = await s.second.candidates(s.id);
+  assert.deepEqual(c2.map((x) => x.via), ['template']);
+  assert.deepEqual(await s.second.candidates(s.emberId), [], 'no template, nothing to convert');
+});
+
+test('convert preview: exact matches move, other versions and your own files stay, nothing is written', async () => {
+  const s = await setup();
+  const before = snapshot(s.gd);
+  const idxBefore = fs.readFileSync(path.join(s.instances.instDir(s.id), 'content.json'), 'utf8');
+  const p = await s.second.convertPreview(s.id, ref);
+  assert.equal(p.blocked, null);
+  assert.deepEqual(p.moves.map((m) => m.rel), ['mods/embercore-1.0.jar']);
+  assert.deepEqual(p.stays.map((m) => [m.rel, m.why]), [['mods/embertools-1.9.jar', 'other version']]);
+  assert.equal(p.yours, 1, 'mine.jar is yours and is not touched');
+  assert.equal(p.mainHas, 1, 'Sodium 0.6.0 is the same file in both packs: the main pack keeps it');
+  assert.equal(p.missing, 4);
+  assert.equal(p.fromRecord, true, 'read from the Ember instance\'s record, no download');
+  assert.deepEqual([p.loaderPick.from, p.loaderPick.loader.version], ['pack2', '0.17.5']);
+  assert.deepEqual(snapshot(s.gd), before);
+  assert.equal(fs.readFileSync(path.join(s.instances.instDir(s.id), 'content.json'), 'utf8'), idxBefore);
+});
+
+test('convert: links the second pack and relabels only; no file changes, the loader waits for Add missing files', async () => {
+  const s = await setup();
+  const before = snapshot(s.gd);
+  await assert.rejects(s.second.convert(s.id, ref, { expectMoves: 5 }), /changed since the review/);
+  assert.equal((await s.instances.get(s.id)).pack2, undefined, 'a stale review writes nothing');
+  const r = await s.second.convert(s.id, ref, { expectMoves: 1 });
+  assert.deepEqual([r.moved, r.stayed], [1, 1]);
+  const inst = await s.instances.get(s.id);
+  assert.deepEqual([inst.pack2.projectId, inst.pack2.versionId, inst.pack2.name, inst.pack2.loader.version], ['EMBER', 'emb10', 'Ember Pack', '0.17.5']);
+  assert.equal(inst.loader.version, '0.17.3');
+  const idx = index(s);
+  assert.equal(layerOf(idx.files['mods/embercore-1.0.jar']), 'pack2');
+  assert.equal(idx.files['mods/embercore-1.0.jar'].fromTemplate.id, 'ember-pack', 'kept, so unlinking puts it back exactly');
+  assert.equal(layerOf(idx.files['mods/embertools-1.9.jar']), 'mine');
+  assert.equal(layerOf(idx.files['mods/mine.jar']), 'mine');
+  assert.equal(idx.packLabels2.versionId, 'emb10');
+  assert.ok(fs.existsSync(path.join(s.instances.instDir(s.id), 'pack-record-2.json')));
+  assert.deepEqual(snapshot(s.gd), before, 'no file was downloaded, changed or deleted');
+  await assert.rejects(s.second.convert(s.id, ref), /already follows a second modpack/);
+  assert.deepEqual(await s.second.candidates(s.id), [], 'no more offer once linked');
+});
+
+test('convert is refused for a pack for another Minecraft version or loader type', async () => {
+  const s = await setup();
+  await s.instances.update(s.id, { mcVersion: '26.2' });
+  const p = await s.second.convertPreview(s.id, ref);
+  assert.match(p.blocked, /Ember Pack 1\.0 is for Minecraft 26\.1\.2 with fabric, but Lantern Pack is for Minecraft 26\.2/);
+  await assert.rejects(s.second.convert(s.id, ref), /has to match the main pack/);
+});
+
+// ------------------------------------------------------------------ the second layer, place by place (layerOf)
+test('instances: listContent gives the layer; added counts leave the second pack out', async () => {
+  const s = await converted();
+  const mods = await s.instances.listContent(s.id, 'mod');
+  const it = mods.find((m) => m.file === 'mods/embercore-1.0.jar');
+  assert.deepEqual([it.layer, it.fromPack, it.fromPack2], ['pack2', false, true]);
+  assert.equal(mods.find((m) => m.file === 'mods/sodium-0.6.0.jar').layer, 'pack');
+  assert.equal((await s.instances.addedCounts())[s.id], 2, 'Ember Tools 1.9 + mine.jar, not Ember Core');
+});
+
+test('manager: second-pack files are locked, skipped by Update all, said to be in the pack, and the Installed marks know the layer', async () => {
+  const s = await converted();
+  assert.deepEqual(await s.content.lockedRels(s.id, ['mods/embercore-1.0.jar', 'mods/mine.jar']), ['mods/embercore-1.0.jar']);
+  const info = await s.content.installedInfo(s.id);
+  assert.ok(info.titles.length);
+  // installVersion: the same mod as a second-pack file is never added twice (the project a Modrinth hash lookup would give it)
+  await s.instances.withIndex(s.id, (idx) => { Object.assign(idx.files['mods/embercore-1.0.jar'], { source: 'modrinth', projectId: 'EMBCORE' }); });
+  assert.equal(info.projects['modrinth:EMBCORE'], undefined);
+  assert.equal((await s.content.installedInfo(s.id)).projects['modrinth:EMBCORE'].layer, 'pack2');
+  const r = await s.content.installVersion(s.id, { source: 'modrinth', projectId: 'EMBCORE', id: 'x', versionNumber: '1.1', files: [], deps: [] }, { project: { title: 'Ember Core' } });
+  assert.deepEqual(r.skipped, [{ title: 'Ember Core', reason: 'already included in Ember Pack' }]);
+  // checkUpdates never offers a second-pack file
+  const ups = await s.content.checkUpdates(s.id).catch(() => []);
+  assert.ok(!(ups || []).some((u) => u.file === 'mods/embercore-1.0.jar'));
+});
+
+test('manager: a blocked second-pack file added by hand goes into the second layer with its pack file', async () => {
+  const s = await converted();
+  const f = path.join(tmpDir(), 'blocked.jar');
+  fs.writeFileSync(f, fabricJar('blockedmod', 'Blocked', '1.0'));
+  await s.content.acceptManualFile(s.id, { rel: 'mods/blocked-1.0.jar', source: 'curseforge', projectId: 9, versionId: 90, title: 'Blocked', fromPack: false, layer: 'pack2' }, f);
+  const e = index(s).files['mods/blocked-1.0.jar'];
+  assert.equal(layerOf(e), 'pack2');
+  assert.equal(e.packFile.rel, 'mods/blocked-1.0.jar');
+});
+
+test('packlink: main-pack labelling and label repair leave the second layer alone', async () => {
+  const s = await converted();
+  await s.packs.label(s.id);
+  assert.equal(layerOf(index(s).files['mods/embercore-1.0.jar']), 'pack2');
+  const fixed = await s.packs.repairLabels(s.id);
+  assert.equal(fixed.moved, 0);
+  assert.equal(layerOf(index(s).files['mods/embercore-1.0.jar']), 'pack2');
+});
+
+test('templates: backfill, matching and the plan see the second pack\'s files as pack files', async () => {
+  const s = await converted();
+  const have = await s.templates.haveList(s.id);
+  assert.equal(have.find((x) => x.rel === 'mods/embercore-1.0.jar').layer, 'pack2');
+  // the backfill only counts your additions: two here, below its minimum, so it stays quiet
+  const done = await s.templates.backfillInstances();
+  assert.deepEqual(done, []);
+  // a template's mod that the second pack already has is "in the pack", named
+  await s.instances.withIndex(s.id, (idx) => { Object.assign(idx.files['mods/embercore-1.0.jar'], { source: 'modrinth', projectId: 'EMBCORE' }); });
+  const f = path.join(s.templates.dirOf('ember-pack'), 'template.json');
+  fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), content: { mod: [{ source: 'modrinth', projectId: 'EMBCORE', title: 'Ember Core' }], resourcepack: [], shader: [] } }));
+  const inst = await s.instances.get(s.id);
+  const plan = await s.templates.plan('ember-pack', { mcVersion: inst.mcVersion, loader: inst.loader, instanceId: s.id });
+  const item = plan.items.find((i) => i.projectId === 'EMBCORE');
+  assert.deepEqual([item.status, item.have, item.reason], ['have', 'pack', 'Already in Ember Pack']);
+});
+
+test('modpacks: failed downloads are kept per layer, and a retried second-pack file returns to its layer', async () => {
+  const s = await converted();
+  const rec = JSON.parse(fs.readFileSync(path.join(s.instances.instDir(s.id), 'pack-record-2.json'), 'utf8'));
+  const tools = rec.files.find((f) => f.rel === 'mods/embertools-2.0.jar');
+  await s.modpacks.recordFailures(s.id, [{ path: tools.rel, urls: tools.urls, hashes: { sha1: tools.sha1, sha512: tools.sha512 }, size: tools.size, source: 'modrinth', packFile: { rel: tools.rel, sha1: tools.sha1 }, error: 'x' }], 'pack2');
+  await s.modpacks.recordFailures(s.id, [], 'pack'); // the main pack's install clears only its own list
+  assert.equal(index(s).failed['mods/embertools-2.0.jar'].layer, 'pack2');
+  const r = await s.modpacks.retryFailed(s.id);
+  assert.deepEqual(r.fixed, ['mods/embertools-2.0.jar']);
+  const e = index(s).files['mods/embertools-2.0.jar'];
+  assert.equal(layerOf(e), 'pack2');
+  assert.equal(e.packFile.rel, 'mods/embertools-2.0.jar');
+  assert.equal(index(s).failed, undefined);
+});
+
+// ------------------------------------------------------------------ adding the second pack's missing files
+test('missing files review: what is added, what the main pack or you already have, configs, and the newer loader', async () => {
+  const s = await converted();
+  const before = snapshot(s.gd);
+  const p = await s.second.missingPreview(s.id);
+  assert.deepEqual(p.add.map((f) => f.rel).sort(), ['mods/ember-extras-1.0.jar', 'resourcepacks/ember-ui.zip']);
+  assert.deepEqual(p.mainCovers, ['zoomify-2.15'], "Lantern's Zoomify is used");
+  assert.deepEqual(p.yoursKept.map((y) => [y.title, y.yours]), [['embertools-2.0', 'Ember Tools']]);
+  assert.deepEqual(p.configs, ['config/ember.toml']);
+  assert.equal(p.mainConfigs, 1, 'lantern.toml: the main pack\'s version is used');
+  assert.equal(p.needsPackFile, true);
+  assert.deepEqual([p.loader.from.version, p.loader.to.version], ['0.17.3', '0.17.5']);
+  assert.deepEqual(snapshot(s.gd), before, 'the review writes nothing');
+  assert.equal((await s.second.summary(s.id)).missing, 3);
+});
+
+test('add missing files: one backup, files into the second layer, configs never overwritten, the newer loader, a stale review refused', async () => {
+  const s = await converted();
+  const lantern = fs.readFileSync(path.join(s.gd, 'config', 'lantern.toml'), 'utf8');
+  await assert.rejects(s.second.addMissing(s.id, { expect: { add: 9, configs: 1 } }), /changed since the review/);
+  const r = await s.second.addMissing(s.id, { expect: { add: 2, configs: 1 } });
+  assert.deepEqual(r.added.sort(), ['mods/ember-extras-1.0.jar', 'resourcepacks/ember-ui.zip']);
+  assert.equal(r.configs, 1);
+  assert.equal(r.loader.version, '0.17.5');
+  assert.equal((await s.instances.get(s.id)).loader.version, '0.17.5');
+  const idx = index(s);
+  for (const rel of r.added) assert.equal(layerOf(idx.files[rel]), 'pack2', rel);
+  assert.equal(fs.readFileSync(path.join(s.gd, 'config', 'ember.toml'), 'utf8'), 'embers = 3');
+  assert.equal(fs.readFileSync(path.join(s.gd, 'config', 'lantern.toml'), 'utf8'), lantern, 'the main pack wins its config');
+  const hist = await s.packs.history(s.id);
+  assert.deepEqual([hist[0].layer, hist[0].action, hist[0].canUndo], ['pack2', 'add-missing', true]);
+  const sum = await s.second.summary(s.id);
+  assert.deepEqual([sum.missing, sum.loader.pending, sum.loader.pick.from], [0, false, 'pack2']);
+});
+
+test('a CurseForge file the author blocks goes to the manual-download flow, not the failed list (old records too)', async () => {
+  const s = await converted();
+  const f = path.join(s.instances.instDir(s.id), 'pack-record-2.json');
+  const rec = JSON.parse(fs.readFileSync(f, 'utf8'));
+  // one as a v0.2.7 record keeps it, one as an older record did (no flag, no URL)
+  rec.files.push({ rel: 'mods/blocked-a-1.0.jar', type: 'mod', sha1: 'aa', size: 5, urls: [], source: 'curseforge', projectId: 501, versionId: 5001, title: 'Blocked A', blocked: { pageUrl: 'https://www.curseforge.com/minecraft/mc-mods/a/files/5001' } });
+  rec.files.push({ rel: 'mods/blocked-b-1.0.jar', type: 'mod', sha1: 'bb', size: 5, urls: [], source: 'curseforge', projectId: 502, versionId: 5002, title: 'Blocked B' });
+  fs.writeFileSync(f, JSON.stringify(rec));
+  const p = await s.second.missingPreview(s.id);
+  assert.deepEqual(p.add.filter((x) => x.blocked).map((x) => x.title).sort(), ['Blocked A', 'Blocked B']);
+  const r = await s.second.addMissing(s.id);
+  assert.deepEqual(r.blocked.map((b) => [b.title, b.layer]).sort(), [['Blocked A', 'pack2'], ['Blocked B', 'pack2']]);
+  assert.equal(r.blocked.find((b) => b.title === 'Blocked A').pageUrl, 'https://www.curseforge.com/minecraft/mc-mods/a/files/5001');
+  assert.deepEqual(r.failed, [], 'never "failed": they need the user');
+  // and saveRecord keeps the flag
+  const m = { format: 'curseforge', files: [{ rel: 'mods/x.jar', type: 'mod', sha1: 'x', urls: [], source: 'curseforge', projectId: 1, versionId: 2, blocked: { pageUrl: 'https://www.curseforge.com/x/files/2' } }], config: [] };
+  await s.packs.saveRecord(s.id, (await s.instances.get(s.id)).pack2, m, 'pack2');
+  assert.deepEqual(JSON.parse(fs.readFileSync(f, 'utf8')).files[0].blocked, { pageUrl: 'https://www.curseforge.com/x/files/2' });
+});
+
+// ------------------------------------------------------------------ the main pack with a second pack on top
+test('main pack update keeps the second layer, its failed list and the newer loader; Undo is for the newest backup only', async () => {
+  const s = await converted();
+  await s.second.addMissing(s.id);
+  await s.modpacks.recordFailures(s.id, [{ path: 'mods/x.jar', urls: [], hashes: {}, size: 1, source: 'modrinth', error: 'x' }], 'pack2');
+  const p = await s.packs.preview(s.id, 'lan420');
+  assert.equal(p.second.blocked, null);
+  assert.equal(p.keptAdditions, 2, 'only your additions count as kept additions');
+  const r = await s.packs.applyVersion(s.id, 'lan420', { exact: true });
+  assert.deepEqual(r.secondCovered, []);
+  const inst = await s.instances.get(s.id);
+  assert.equal(inst.pack.versionId, 'lan420');
+  assert.equal(inst.loader.version, '0.17.5', 'the newer build of the two stays');
+  const idx = index(s);
+  for (const rel of ['mods/embercore-1.0.jar', 'mods/ember-extras-1.0.jar', 'resourcepacks/ember-ui.zip']) {
+    assert.equal(layerOf(idx.files[rel]), 'pack2', rel);
+    assert.ok(fs.existsSync(path.join(s.gd, rel)), rel);
+  }
+  assert.equal(idx.failed['mods/x.jar'].layer, 'pack2');
+  const hist = await s.packs.history(s.id);
+  assert.deepEqual(hist.map((x) => [x.layer, x.canUndo]), [['pack', true], ['pack2', false]]);
+  await assert.rejects(s.packs.undo(s.id, hist[1].stamp), /Only the most recent/);
+  await s.packs.undo(s.id, hist[0].stamp);
+  assert.equal((await s.instances.get(s.id)).pack.versionId, 'lan419');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(s.instances.instDir(s.id), 'pack-record-2.json'), 'utf8')).versionId, 'emb10', 'the second record comes back too');
+});
+
+test('reinstall without your additions keeps the second layer', async () => {
+  const s = await converted();
+  await s.packs.applyVersion(s.id, 'lan419', { action: 'reinstall', keepAdditions: false });
+  assert.ok(fs.existsSync(path.join(s.gd, 'mods', 'embercore-1.0.jar')));
+  assert.ok(!fs.existsSync(path.join(s.gd, 'mods', 'mine.jar')));
+  assert.equal(layerOf(index(s).files['mods/embercore-1.0.jar']), 'pack2');
+});
+
+test('main pack version for another Minecraft version or loader type is blocked while a second pack is linked', async () => {
+  const s = await converted();
+  const inst = await s.instances.get(s.id);
+  const check = s.packs.secondPackCheck(inst, { mcVersion: '26.2', loader: { type: 'fabric' }, version: { versionNumber: '5.0' }, files: [] }, {});
+  assert.match(check.blocked, /5\.0 is for Minecraft 26\.2 with fabric, but Ember Pack 1\.0 is for Minecraft 26\.1\.2/);
+  assert.equal(s.packs.secondPackCheck(inst, { mcVersion: '26.1.2', loader: { type: 'fabric', version: '0.18.0' }, version: {}, files: [] }, {}).loader.loader.version, '0.18.0');
+  assert.equal(s.packs.secondPackCheck({ ...inst, pack2: null }, { files: [] }, {}), null);
+});
+
+test('restore a second-pack file the user changed puts the second pack\'s file back in its layer', async () => {
+  const s = await converted();
+  fs.writeFileSync(path.join(s.gd, 'mods', 'embercore-1.0.jar'), fabricJar('embercore', 'Ember Core', '9.9'));
+  await s.instances.withIndex(s.id, (idx) => { idx.files['mods/embercore-1.0.jar'].packChanged = true; idx.files['mods/embercore-1.0.jar'].sha1 = 'changed'; });
+  await s.packs.restoreFile(s.id, 'mods/embercore-1.0.jar');
+  const e = index(s).files['mods/embercore-1.0.jar'];
+  assert.equal(layerOf(e), 'pack2');
+  assert.equal(e.packChanged, undefined);
+  assert.equal(crypto.createHash('sha1').update(fs.readFileSync(path.join(s.gd, 'mods', 'embercore-1.0.jar'))).digest('hex'), e.packFile.sha1);
+});
+
+// ------------------------------------------------------------------ unlinking
+test('unlinking the second pack makes its files yours again; unlinking the main pack unlinks both', async () => {
+  const s = await converted();
+  const before = snapshot(s.gd);
+  await s.second.unlink(s.id);
+  const inst = await s.instances.get(s.id);
+  assert.equal(inst.pack2, null);
+  assert.equal(inst.unlinkedPack2.projectId, 'EMBER');
+  const e = index(s).files['mods/embercore-1.0.jar'];
+  assert.deepEqual([layerOf(e), e.fromTemplate.id, e.packFile], ['mine', 'ember-pack', undefined]);
+  assert.ok(!fs.existsSync(path.join(s.instances.instDir(s.id), 'pack-record-2.json')));
+  assert.deepEqual(snapshot(s.gd), before);
+  const main = fs.readFileSync(path.join(ROOT, 'src', 'main', 'main.js'), 'utf8');
+  assert.match(main, /if \(inst\.pack2\) await secondpack\.unlink\(id\)/, 'pack:unlink unlinks the second pack first');
+});
+
+// ------------------------------------------------------------------ wiring and the rule
+test('wiring: IPC handlers, the renderer file, and inst:update never sets pack2 from the page', () => {
+  const main = fs.readFileSync(path.join(ROOT, 'src', 'main', 'main.js'), 'utf8');
+  for (const ch of ['pack2:candidates', 'pack2:versions', 'pack2:summary', 'pack2:convertPreview', 'pack2:convert', 'pack2:missingPreview', 'pack2:addMissing', 'pack2:unlink']) assert.ok(main.includes(`handle('${ch}'`), ch);
+  assert.match(main, /const \{ pack2: _p2, unlinkedPack2: _u2, \.\.\.rest \} = patch/);
+  const html = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'index.html'), 'utf8');
+  assert.ok(html.indexOf('secondpack.js') > html.indexOf('pack.js') && html.indexOf('secondpack.js') < html.indexOf('content.js'));
+  const contentJs = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'content.js'), 'utf8');
+  assert.match(contentJs, /From \$\{pack2Name\}/);
+  assert.match(contentJs, /Add missing files/);
+});
+
+test('the rule: nothing reads fromPack / fromPack2 directly except the two layerOf helpers', () => {
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'vendor' ? [] : walk(path.join(d, e.name))) : e.name.endsWith('.js') ? [path.join(d, e.name)] : []));
+  const bad = [];
+  for (const f of walk(path.join(ROOT, 'src'))) {
+    const lines = fs.readFileSync(f, 'utf8').split('\n');
+    lines.forEach((l, i) => {
+      // a read: `.fromPack` not followed by an assignment, and not a `delete`
+      if (!/\??\.fromPack2?\b(?!\s*=[^=])/.test(l) || /delete [\w.]+\.fromPack2?/.test(l)) return;
+      if (/function layerOf/.test(lines.slice(Math.max(0, i - 4), i).join('\n'))) return; // inside a layerOf helper
+      bad.push(`${path.relative(ROOT, f)}:${i + 1}`);
+    });
+  }
+  assert.deepEqual(bad, []);
+});

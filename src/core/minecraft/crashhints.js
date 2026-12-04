@@ -7,6 +7,8 @@
 //
 // A hint: { kind: 'incompatible', modId, reason? } | { kind: 'missing', modId, name?, requestedBy? } | { kind: 'memory' }
 
+const { layerOf } = require('../instances');
+
 const ID = "[a-z0-9_.-]+";
 
 function createHintDetector() {
@@ -61,7 +63,8 @@ function attachFiles(hint, items) {
   const byName = byId || items.find((i) => String(i.fileName || i.file || '').toLowerCase().replace(/[^a-z0-9]/g, '').startsWith(id.replace(/[^a-z0-9]/g, '')));
   const hit = byId || byName;
   const out = { ...hint };
-  if (hit) out.file = { rel: hit.file, title: hit.title, enabled: hit.enabled !== false, fromPack: Boolean(hit.fromPack) };
+  // fromPack: in either linked pack's layer (locked: the page offers turning it off, not removing it).
+  if (hit) out.file = { rel: hit.file, title: hit.title, enabled: hit.enabled !== false, fromPack: layerOf(hit) !== 'mine', layer: layerOf(hit) };
   if (hint.requestedBy) {
     const req = items.find((i) => String(i.modId || '').toLowerCase() === hint.requestedBy);
     if (req) out.requestedByTitle = req.title;

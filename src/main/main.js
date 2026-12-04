@@ -22,6 +22,7 @@ const { ErrorLog, scrub } = require('../core/errorlog');
 const { ContentManager } = require('../core/content/manager');
 const { Modpacks } = require('../core/content/modpacks');
 const { PackLink } = require('../core/content/packlink');
+const { SecondPack } = require('../core/content/secondpack');
 const { describeUnknown, hasFindings } = require('../core/content/vetting');
 const { BlockedWatcher } = require('../core/content/blocked');
 const { exportMrpack, exportCurseForge, exportableEntries } = require('../core/content/export');
@@ -62,7 +63,7 @@ if (DEV_DATA) {
 const APP_ICON = path.join(__dirname, '..', 'renderer', IDENTITY.icon);
 let win = null;
 const bgDir = () => path.join(ctx.root, 'appearance'); // the chosen background picture (copied here)
-let ctx; let accounts; let skins; let instances; let sources; let content; let templates; let modpacks; let home; let news; let packlink; let errorLog;
+let ctx; let accounts; let skins; let instances; let sources; let content; let templates; let modpacks; let home; let news; let packlink; let secondpack; let errorLog;
 const running = new Map();
 const lastHints = new Map(); // instance id -> plain-words reasons the last run failed (kept after the game closes, until the next launch)
 const blockedSessions = new Map();
@@ -220,7 +221,9 @@ function registerIpc() {
     if (isLinkedPack(cur) && ((patch.mcVersion && patch.mcVersion !== cur.mcVersion) || (patch.loader && JSON.stringify(patch.loader) !== JSON.stringify(cur.loader)))) {
       throw new Error(`${cur.pack.name} sets the Minecraft version and loader. Unlink the modpack in Settings to change them.`);
     }
-    return instances.update(id, patch);
+    // The second pack is linked and unlinked through its own handlers (they keep content.json and its record in step).
+    const { pack2: _p2, unlinkedPack2: _u2, ...rest } = patch || {};
+    return instances.update(id, rest);
   });
   handle('inst:delete', async (id) => {
     if (running.has(id)) throw new Error('Stop the game before deleting this instance.');
@@ -667,7 +670,46 @@ function registerIpc() {
     const inst = await instances.get(id);
     if (!inst.pack) return withState(inst);
     home.recordPack(id, null).catch(() => {});
+    if (inst.pack2) await secondpack.unlink(id); // the second pack only works on top of the main one: its files become yours too
     return withState(await instances.update(id, { pack: null, unlinkedPack: inst.pack }));
+  });
+
+  // Second linked modpack: link a template layer (convert), add its missing files, unlink it. Stage 1: no version changes yet.
+  const pack2Ref = (inst) => ({ source: inst.pack2?.source, projectId: inst.pack2?.projectId, versionId: inst.pack2?.versionId });
+  const cleanRef = (ref) => ({ source: String(ref?.source || ''), projectId: String(ref?.projectId ?? ''), versionId: String(ref?.versionId ?? ''), name: ref?.name ? String(ref.name) : null });
+  handle('pack2:candidates', async (id) => secondpack.candidates(id));
+  handle('pack2:versions', async (id, ref) => secondpack.versions(id, cleanRef(ref)));
+  handle('pack2:summary', async (id) => secondpack.summary(id));
+  handle('pack2:convertPreview', async (id, ref) => {
+    const r = cleanRef(ref);
+    if (!['modrinth', 'curseforge'].includes(r.source)) throw new Error('That pack is not from Modrinth or CurseForge.');
+    const zip = await manualPack(r);
+    if (zip.ask) return zip.ask;
+    return ctx.tasks.run('Comparing the template with the modpack', () => secondpack.convertPreview(id, r), { instanceId: id, kind: 'other', icon: 'pack' });
+  });
+  handle('pack2:convert', async (id, ref, opts = {}) => {
+    if (running.has(id)) throw new Error('Close the game first.');
+    const r = await secondpack.convert(id, cleanRef(ref), { expectMoves: opts.expectMoves ?? null });
+    return { ...r, instance: withState(await instances.get(id)) };
+  });
+  handle('pack2:missingPreview', async (id) => {
+    const inst = await instances.get(id);
+    const zip = await manualPack(pack2Ref(inst));
+    if (zip.ask) return zip.ask;
+    return ctx.tasks.run(`Checking ${inst.pack2?.name || 'the second pack'}`, () => secondpack.missingPreview(id), { instanceId: id, kind: 'other', icon: 'pack' });
+  });
+  handle('pack2:addMissing', async (id, expect = null) => {
+    if (running.has(id)) throw new Error('Close the game before changing its modpack.');
+    const inst = await instances.get(id);
+    const zip = await manualPack(pack2Ref(inst));
+    if (zip.ask) return zip.ask;
+    const r = await ctx.tasks.run(`Adding ${inst.pack2?.name || 'second pack'} files`, (t) => secondpack.addMissing(id, { expect, report: t.update }), { instanceId: id, kind: 'update', icon: 'pack', heavy: true });
+    return { ...r, usedDownload: zip.used, blockedSession: startBlockedSession(id, r.blocked) };
+  });
+  handle('pack2:unlink', async (id) => {
+    if (running.has(id)) throw new Error('Close the game first.');
+    await secondpack.unlink(id);
+    return withState(await instances.get(id));
   });
 
   // --- export / import
@@ -1013,6 +1055,7 @@ app.whenReady().then(async () => {
   templates = new Templates(ctx, instances, content);
   modpacks = new Modpacks(ctx, instances, content, sources);
   packlink = new PackLink(ctx, instances, content, modpacks, sources);
+  secondpack = new SecondPack(ctx, instances, content, modpacks, sources, packlink, templates);
   home = new Home(ctx, instances, content, sources, packlink);
   // One-time catch-up for older "modpack + template" instances; runs again harmlessly (instances that have a template are skipped). Names only in the log.
   templates.backfillInstances().then((done) => { if (done.length) console.log(`Template backfill: ${done.length} instance(s): ${done.map((d) => `${d.instance} -> ${d.template}`).join('; ')}`); }).catch(() => {});

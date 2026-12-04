@@ -11,15 +11,31 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const AdmZip = require('adm-zip');
-const { TYPE_DIR, isLinkedPack, tidyVersion } = require('../instances');
+const { TYPE_DIR, isLinkedPack, hasSecondPack, layerOf, tidyVersion } = require('../instances');
 const { detectPackFormat, contentType, normRel } = require('./modpacks');
-const { safeJoin, ensureDir, exists, hashBuffer, hashFile, readJson, writeJson, matchKey } = require('../util');
+const { safeJoin, ensureDir, exists, hashBuffer, hashFile, readJson, writeJson, matchKey, compareVersions } = require('../util');
 const { describeError, isRetryable } = require('../http');
 
 const MR_CDN = /^https:\/\/cdn\.modrinth\.com\/data\/([^/]+)\/versions\/([^/]+)\//;
 const PACK_BACKUPS_KEPT = 3;
 const RECORD_FILE = 'pack-record.json';
+const RECORD_FILE_2 = 'pack-record-2.json'; // the second linked pack's record (same format)
 const RECORD_FORMAT = 1;
+
+/**
+ * The loader build an instance with two packs runs on. Same Minecraft version and loader type only (anything else is refused
+ * before it gets here): the newer build of the two wins, because a mod may need a newer loader, never an older one.
+ * Returns { loader, from: 'pack'|'pack2', reason }.
+ */
+function pickLoader(mainLoader, secondLoader, { mainName = 'the main pack', secondName = 'the second pack' } = {}) {
+  const main = mainLoader || { type: 'vanilla' };
+  if (!secondLoader || secondLoader.type !== main.type || !secondLoader.version) return { loader: main, from: 'pack', reason: `${mainName} sets it.` };
+  if (!main.version || compareVersions(String(secondLoader.version), String(main.version)) > 0) {
+    return { loader: { ...main, version: secondLoader.version }, from: 'pack2', reason: `${secondName} needs ${secondLoader.version}, newer than ${mainName}'s ${main.version || 'build'}.` };
+  }
+  const same = String(secondLoader.version) === String(main.version);
+  return { loader: main, from: 'pack', reason: same ? 'Both packs use this build.' : `${mainName}'s build is newer than ${secondName}'s ${secondLoader.version}.` };
+}
 
 /** "sodium-fabric-0.5.13+mc1.20.1.jar" -> "sodium-fabric": the file name without its version, to match files across versions. */
 function fileStem(rel) {
@@ -211,14 +227,17 @@ function comparePacks(from, to) {
   return { added: added.sort(byTitle), removed: removed.sort(byTitle), updated: updated.sort(byTitle), unchanged, config };
 }
 
-/** Index entries you added yourself that a pack version now ships too (same project, same mod id, or same file name). */
-function additionsCoveredBy(entries, manifest, modIdsOfPack = new Set()) {
+/**
+ * Index entries you added yourself that a pack version now ships too (same project, same mod id, or same file name).
+ * `layer` 'pack2': the second pack's files the main pack now ships instead (the main pack wins).
+ */
+function additionsCoveredBy(entries, manifest, modIdsOfPack = new Set(), layer = 'mine') {
   const keys = new Set(manifest.files.filter((f) => f.type).map(fileKey));
   const stems = new Set(manifest.files.filter((f) => f.type).map((f) => fileStem(f.rel)));
   const titles = new Set(manifest.files.filter((f) => f.type && f.title).map((f) => matchKey(f.title)));
   const out = [];
   for (const [rel, e] of Object.entries(entries)) {
-    if (e.fromPack || !contentType(rel)) continue;
+    if (layerOf(e) !== layer || !contentType(rel)) continue;
     const hit = (e.projectId != null && e.source && keys.has(`${e.source}:${e.projectId}`))
       || (e.meta?.modId && modIdsOfPack.has(e.meta.modId))
       || stems.has(fileStem(rel))
@@ -254,34 +273,41 @@ class PackLink {
 
   // ---- the record of the installed pack version ----------------------------------------------
 
-  recordFile(instId) { return path.join(this.instances.instDir(instId), RECORD_FILE); }
+  recordFile(instId, layer = 'pack') { return path.join(this.instances.instDir(instId), layer === 'pack2' ? RECORD_FILE_2 : RECORD_FILE); }
 
-  /** Saves what the installed pack version ships (as read from its zip), under the instance's lock. */
-  async saveRecord(instId, pack, m) {
+  /** Saves what the installed pack version ships (as read from its zip), under the instance's lock. `layer` 'pack2': the second pack's record. */
+  async saveRecord(instId, pack, m, layer = 'pack') {
     const keep = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null));
     const rec = {
       format: RECORD_FORMAT, source: pack.source, projectId: pack.projectId, versionId: String(pack.versionId), versionName: pack.versionName || null,
-      packFormat: m.format, name: m.name || null, mcVersion: m.mcVersion || null, loader: m.loader || null, date: m.version?.date || null, savedAt: Date.now(),
+      packFormat: m.format, name: m.name || null, mcVersion: m.mcVersion || null, loader: m.loader || null, date: m.version?.date || m.date || null, savedAt: Date.now(),
       files: m.files.map((f) => keep({
         rel: f.rel, type: f.type || null, sha1: f.sha1, sha512: f.sha512, size: f.size, urls: (f.urls || []).filter((u) => /^https:\/\//i.test(u)),
         source: f.source, projectId: f.projectId, versionId: f.versionId, title: f.title, versionName: f.versionName, icon: f.icon, override: f.override || undefined,
+        // the author blocks third-party downloads: only the user can download it (from this page)
+        blocked: f.blocked ? { pageUrl: typeof f.blocked.pageUrl === 'string' && /^https:\/\//i.test(f.blocked.pageUrl) ? f.blocked.pageUrl : null } : undefined,
       })),
       config: m.config.map((c) => ({ rel: c.rel, sha1: c.sha1 })),
     };
-    await this.instances.withLock(instId, () => writeJson(this.recordFile(instId), rec));
+    await this.instances.withLock(instId, () => writeJson(this.recordFile(instId, layer), rec));
   }
 
   /** The record of the version the instance is linked to now, in the shape readPackArchive gives; null if there is none (or it is for another version). */
-  async storedRecord(inst) {
-    if (!isLinkedPack(inst)) return null;
-    const rec = await readJson(this.recordFile(inst.id), null);
+  async storedRecord(inst, layer = 'pack') {
+    if (layer === 'pack2' ? !hasSecondPack(inst) : !isLinkedPack(inst)) return null;
+    const rec = await readJson(this.recordFile(inst.id, layer), null);
     if (!rec || rec.format !== RECORD_FORMAT || !Array.isArray(rec.files) || !Array.isArray(rec.config)) return null;
-    const p = inst.pack;
+    const p = layer === 'pack2' ? inst.pack2 : inst.pack;
     if (rec.source !== p.source || String(rec.projectId) !== String(p.projectId) || rec.versionId !== String(p.versionId)) return null;
     const safe = (rel) => { try { return typeof rel === 'string' && Boolean(rel) && Boolean(safeJoin('/x', rel)); } catch { return false; } };
     return {
       format: rec.packFormat, name: rec.name, versionName: rec.versionName, mcVersion: rec.mcVersion, loader: rec.loader, date: rec.date || null, fromRecord: true,
-      files: rec.files.filter((f) => f && safe(f.rel)).map((f) => ({ ...f, type: typeof f.type === 'string' ? f.type : null, urls: Array.isArray(f.urls) ? f.urls : [], override: Boolean(f.override) })),
+      // A CurseForge file with no download URL is one only the user can download (records before v0.2.7 didn't say so).
+      files: rec.files.filter((f) => f && safe(f.rel)).map((f) => {
+        const urls = Array.isArray(f.urls) ? f.urls : [];
+        const blocked = f.blocked || (!f.override && !urls.length && f.source === 'curseforge' ? { pageUrl: null } : null);
+        return { ...f, type: typeof f.type === 'string' ? f.type : null, urls, override: Boolean(f.override), blocked };
+      }),
       config: rec.config.filter((c) => c && safe(c.rel) && typeof c.sha1 === 'string'),
     };
   }
@@ -321,7 +347,11 @@ class PackLink {
     const m = manifest || (await this.storedRecord(inst)) || (await this.manifestFor(inst.pack));
     // Read from the installed version's own zip: keep it as the record, so later updates compare exactly without the zip.
     if (!m.fromRecord && m.archive && String(m.version?.id) === String(inst.pack.versionId)) await this.saveRecord(instId, inst.pack, m);
-    const entries = await this.freshEntries(instId);
+    const all = await this.freshEntries(instId);
+    // The second pack's files stay in its layer, unless the main pack ships that exact file (the main pack wins). They are
+    // never guessed as "changed" main-pack files, and never turned into your additions here.
+    const mainShas = new Set(m.files.filter((f) => f.type && f.sha1).map((f) => String(f.sha1).toLowerCase()));
+    const entries = Object.fromEntries(Object.entries(all).filter(([, e]) => layerOf(e) !== 'pack2' || (e.sha1 && mainShas.has(String(e.sha1).toLowerCase()))));
     const plan = planLabels(entries, m);
     let changed = 0;
     let moved = 0; // files that change sides (yours <-> the pack's): the Content list on screen is out of date then
@@ -329,8 +359,9 @@ class PackLink {
       for (const [rel, l] of Object.entries(plan.labels)) {
         if (!idx.files[rel]) continue;
         const e = idx.files[rel];
-        if (!e.fromPack) moved++;
+        if (layerOf(e) !== 'pack') moved++;
         e.fromPack = true;
+        delete e.fromPack2;
         e.packChanged = l.packChanged || undefined;
         e.packFile = l.packFile;
         if (l.packChanged) changed++;
@@ -342,8 +373,8 @@ class PackLink {
       }
       for (const rel of plan.notPack) {
         const e = idx.files[rel];
-        if (!e) continue;
-        if (e.fromPack) moved++;
+        if (!e || layerOf(e) === 'pack2') continue;
+        if (layerOf(e) === 'pack') moved++;
         delete e.packChanged; delete e.packFile;
         e.fromPack = false;
         if (e.source === 'pack') e.source = 'local';
@@ -365,10 +396,10 @@ class PackLink {
     const entries = await this.freshEntries(instId);
     const bySha = new Map();
     for (const f of m.files) if (f.type && f.sha1) bySha.set(String(f.sha1).toLowerCase(), f);
-    const claimed = new Set(Object.values(entries).filter((e) => e.fromPack && e.sha1).map((e) => String(e.sha1).toLowerCase()));
+    const claimed = new Set(Object.values(entries).filter((e) => layerOf(e) === 'pack' && e.sha1).map((e) => String(e.sha1).toLowerCase()));
     const fix = [];
     for (const [rel, e] of Object.entries(entries)) {
-      if (e.fromPack || !contentType(rel) || !e.sha1) continue;
+      if (layerOf(e) !== 'mine' || !contentType(rel) || !e.sha1) continue; // the second pack's files keep their layer
       const sha = String(e.sha1).toLowerCase();
       const f = bySha.get(sha);
       if (!f || claimed.has(sha)) continue;
@@ -380,7 +411,7 @@ class PackLink {
     await this.instances.withIndex(instId, (idx) => {
       for (const [rel, f] of fix) {
         const e = idx.files[rel];
-        if (!e || e.fromPack || String(e.sha1 || '').toLowerCase() !== String(f.sha1).toLowerCase()) continue;
+        if (!e || layerOf(e) !== 'mine' || String(e.sha1 || '').toLowerCase() !== String(f.sha1).toLowerCase()) continue;
         e.fromPack = true;
         delete e.packChanged;
         e.packFile = packFileOf(f);
@@ -508,7 +539,9 @@ class PackLink {
     const inst = await this.instances.get(instId);
     const idx = await this.instances.readIndex(instId);
     const e = idx.files[rel];
-    if (!e?.fromPack || !e.packFile) throw new Error('That file is not part of the modpack.');
+    const layer = layerOf(e);
+    if (layer === 'mine' || !e.packFile || (layer === 'pack2' && !hasSecondPack(inst))) throw new Error('That file is not part of the modpack.');
+    const pack = layer === 'pack2' ? inst.pack2 : inst.pack;
     const pf = e.packFile;
     const dest = this.instances.contentPath(instId, pf.rel);
     const tmp = `${dest}.restore`;
@@ -517,9 +550,9 @@ class PackLink {
     if (pf.urls?.length) {
       await this.modpacks.fetchFirst(pf.urls, tmp, { sha1: pf.sha1, sha512: pf.sha512, size: pf.size });
     } else {
-      const m = await this.manifestFor(inst.pack);
+      const m = await this.manifestFor(pack);
       const f = m.files.find((x) => x.rel === pf.rel && x.entry);
-      if (!f) throw new Error(`${path.basename(pf.rel)} isn't in ${inst.pack.name} ${inst.pack.versionName || ''} any more.`);
+      if (!f) throw new Error(`${path.basename(pf.rel)} isn't in ${pack.name} ${pack.versionName || ''} any more.`);
       const data = new AdmZip(m.archive).getEntry(f.entry).getData();
       await ensureDir(path.dirname(tmp));
       await fsp.writeFile(tmp, data);
@@ -530,7 +563,7 @@ class PackLink {
     await fsp.rm(final, { force: true });
     await fsp.rename(tmp, final);
     await this.instances.withIndex(instId, (fresh) => {
-      fresh.files[pf.rel] = { ...e, fromPack: true, packChanged: undefined, packFile: pf, sha1: pf.sha1 || undefined, metaSize: undefined, metaMtime: undefined,
+      fresh.files[pf.rel] = { ...e, fromPack: layer === 'pack', fromPack2: layer === 'pack2' || undefined, packChanged: undefined, packFile: pf, sha1: pf.sha1 || undefined, metaSize: undefined, metaMtime: undefined,
         source: pf.source || (pf.override ? 'pack' : e.source), projectId: pf.projectId ?? undefined, versionId: pf.versionId ?? undefined, versionName: undefined };
     });
     return { restored: pf.rel };
@@ -555,7 +588,7 @@ class PackLink {
     if (!fromDate) fromDate = (await this.modpacks.lookupPack(inst.pack.source, inst.pack.projectId, inst.pack.versionId).catch(() => null))?.version?.date || null;
     const entries = await this.freshEntries(instId);
     const switching = String(versionId) !== String(inst.pack.versionId);
-    const from = cur || { files: Object.entries(entries).filter(([, e]) => e.fromPack).map(([rel, e]) => ({ rel, type: contentType(rel), sha1: e.sha1, source: e.source, projectId: e.projectId, versionId: e.versionId, title: e.title })), config: [] };
+    const from = cur || { files: Object.entries(entries).filter(([, e]) => layerOf(e) === 'pack').map(([rel, e]) => ({ rel, type: contentType(rel), sha1: e.sha1, source: e.source, projectId: e.projectId, versionId: e.versionId, title: e.title })), config: [] };
     const diff = comparePacks(from, next);
     await this.fillTitles([...diff.added, ...diff.removed, ...diff.updated], entries);
     const covered = additionsCoveredBy(entries, next);
@@ -563,17 +596,18 @@ class PackLink {
     // so compare with the names of what it adds).
     const addedNames = new Set(diff.added.filter((r) => r.type === 'mod' && r.title).map((r) => matchKey(r.title)));
     for (const [rel, e] of Object.entries(entries)) {
-      if (e.fromPack || !e.fromTemplate || !contentType(rel) || covered.includes(rel)) continue;
+      if (layerOf(e) !== 'mine' || !e.fromTemplate || !contentType(rel) || covered.includes(rel)) continue;
       if (e.title && addedNames.has(matchKey(e.title))) covered.push(rel);
     }
     const disabledPack = [];
     for (const t of Object.keys(TYPE_DIR)) {
-      for (const it of await this.instances.listContent(instId, t)) if (it.fromPack && !it.enabled) disabledPack.push(it.title);
+      for (const it of await this.instances.listContent(instId, t)) if (layerOf(it) === 'pack' && !it.enabled) disabledPack.push(it.title);
     }
-    const additions = Object.entries(entries).filter(([rel, e]) => !e.fromPack && contentType(rel));
+    const additions = Object.entries(entries).filter(([rel, e]) => layerOf(e) === 'mine' && contentType(rel));
     // Pack files you changed: the update puts the pack's own file in their place (or drops them with the pack).
     const nextKeys = new Set(next.files.filter((f) => f.type).map(fileKey));
-    const replacedChanged = Object.entries(entries).filter(([rel, e]) => e.fromPack && e.packChanged && contentType(rel)).map(([rel, e]) => {
+    const second = this.secondPackCheck(inst, next, entries);
+    const replacedChanged = Object.entries(entries).filter(([rel, e]) => layerOf(e) === 'pack' && e.packChanged && contentType(rel)).map(([rel, e]) => {
       const pf = e.packFile || { rel };
       const stays = nextKeys.has(fileKey({ ...pf, rel: pf.rel || rel })) || nextKeys.has(fileKey({ rel }));
       return { rel, title: e.title || e.meta?.name || prettyName(rel), replaced: stays };
@@ -591,7 +625,27 @@ class PackLink {
       covered: covered.map((rel) => ({ rel, title: entries[rel]?.title || entries[rel]?.meta?.name || prettyName(rel), fromTemplate: entries[rel]?.fromTemplate?.name || null })),
       keptDisabled: disabledPack,
       replacedChanged,
+      second,
     };
+  }
+
+  /**
+   * What a main-pack version means for the second pack (null without one):
+   *   blocked  a sentence when the new version moves to another Minecraft version or loader type than the second pack's
+   *   covered  the second pack's files the main pack now ships too (the main pack's copy wins, the second pack's goes)
+   *   loader   the build the instance would run on ({ loader, from, reason }, see pickLoader)
+   */
+  secondPackCheck(inst, next, entries) {
+    if (!hasSecondPack(inst)) return null;
+    const p2 = inst.pack2;
+    const mc2 = p2.mcVersion || inst.mcVersion;
+    const type2 = p2.loader?.type || inst.loader?.type;
+    const blocked = next.mcVersion !== mc2 || (next.loader?.type || 'vanilla') !== type2
+      ? `${next.version?.versionNumber || 'This version'} is for Minecraft ${next.mcVersion} with ${next.loader?.type || 'no loader'}, but ${p2.name} ${p2.versionName || ''} is for Minecraft ${mc2} with ${type2}. Unlink ${p2.name} first, or wait until it has a version for Minecraft ${next.mcVersion}.`.replace(/ {2,}/g, ' ')
+      : null;
+    // (Mod ids are only known once the jars are here: the update itself also matches by mod id.)
+    const covered = additionsCoveredBy(entries, next, new Set(), 'pack2').map((rel) => ({ rel, title: entries[rel]?.title || entries[rel]?.meta?.name || prettyName(rel) }));
+    return { name: p2.name, versionName: p2.versionName || null, blocked, covered, loader: pickLoader(next.loader, p2.loader, { mainName: inst.pack.name, secondName: p2.name }) };
   }
 
   /**
@@ -687,6 +741,7 @@ class PackLink {
     await fsp.copyFile(path.join(this.instances.instDir(instId), 'content.json'), path.join(dir, 'content.json')).catch(() => {});
     await fsp.copyFile(path.join(this.instances.instDir(instId), 'instance.json'), path.join(dir, 'instance.json'));
     await fsp.copyFile(this.recordFile(instId), path.join(dir, RECORD_FILE)).catch(() => {});
+    await fsp.copyFile(this.recordFile(instId, 'pack2'), path.join(dir, RECORD_FILE_2)).catch(() => {});
     await writeJson(path.join(dir, 'pack-backup.json'), { stamp, date: Date.now(), ...record, other, created });
     const all = (await fsp.readdir(this.backupsDir(instId)).catch(() => [])).sort().reverse();
     for (const old of all.slice(PACK_BACKUPS_KEPT)) await fsp.rm(path.join(this.backupsDir(instId), old), { recursive: true, force: true });
@@ -697,16 +752,21 @@ class PackLink {
     const out = [];
     for (const name of (await fsp.readdir(this.backupsDir(instId)).catch(() => [])).sort().reverse()) {
       const rec = await readJson(path.join(this.backupsDir(instId), name, 'pack-backup.json'), null);
-      if (rec) out.push({ stamp: rec.stamp, date: rec.date, action: rec.action, from: tidyVersion(rec.from), to: tidyVersion(rec.to) });
+      if (rec) out.push({ stamp: rec.stamp, date: rec.date, action: rec.action, layer: rec.layer || 'pack', packName: rec.packName || null, from: tidyVersion(rec.from), to: tidyVersion(rec.to), canUndo: !out.length });
     }
     return out;
   }
 
-  /** Puts the instance back exactly as it was before that pack update or reinstall. */
+  /**
+   * Puts the instance back exactly as it was before that pack update or reinstall. Only the newest backup can be undone:
+   * an older one would also throw away what came after it (with two packs, the other pack's change).
+   */
   async undo(instId, stamp) {
     if (!/^[\w-]+$/.test(String(stamp))) throw new Error('Bad backup id');
     const dir = path.join(this.backupsDir(instId), stamp);
     if (!(await exists(path.join(dir, 'pack-backup.json')))) throw new Error('That backup no longer exists.');
+    const newest = (await fsp.readdir(this.backupsDir(instId)).catch(() => [])).sort().reverse()[0];
+    if (newest !== stamp) throw new Error('Only the most recent modpack change can be undone. Undo that one first.');
     const gameDir = this.instances.gameDir(instId);
     for (const sub of [...Object.values(TYPE_DIR), 'config']) {
       const saved = path.join(dir, 'files', sub);
@@ -732,6 +792,8 @@ class PackLink {
     await this.instances.withLock(instId, async () => {
       if (await exists(path.join(dir, RECORD_FILE))) await fsp.copyFile(path.join(dir, RECORD_FILE), this.recordFile(instId));
       else await fsp.rm(this.recordFile(instId), { force: true });
+      if (await exists(path.join(dir, RECORD_FILE_2))) await fsp.copyFile(path.join(dir, RECORD_FILE_2), this.recordFile(instId, 'pack2'));
+      else await fsp.rm(this.recordFile(instId, 'pack2'), { force: true });
     });
     await fsp.rm(dir, { recursive: true, force: true });
     return { restored: true };
@@ -764,18 +826,26 @@ class PackLink {
         if (exact === undefined && e.code !== 'PACK_BLOCKED' && isRetryable(e)) throw e; // no review was shown: try again later rather than replace more than needed
       }
     }
-    const { path: nextArchive } = await this.modpacks.packArchive(inst.pack, versionId);
+    const { path: nextArchive, version: nextVersion } = await this.modpacks.packArchive(inst.pack, versionId);
+    // With a second pack: never move to a Minecraft version or loader type the second pack isn't for.
+    let nextInfo = null;
+    if (hasSecondPack(inst)) {
+      nextInfo = await this.readArchive(nextArchive).catch(() => null);
+      const check = nextInfo && this.secondPackCheck(inst, { ...nextInfo, version: nextVersion }, {});
+      if (!nextInfo) throw new Error(`Junction couldn't read ${inst.pack.name} ${nextVersion?.versionNumber || ''}, so it can't check it against ${inst.pack2.name}. Nothing was changed.`);
+      if (check.blocked) throw new Error(`${check.blocked} Nothing was changed.`);
+    }
     const shipped = overrideHashes(nextArchive);
     const keepFiles = new Set([...shipped].filter(([rel, sha1]) => !contentType(rel) && before?.get(rel) === sha1).map(([rel]) => rel));
     // Labels next, so "the pack's files" and "your additions" are right before anything is replaced.
     if (await this.needsLabels(instId)) { report(0.005, 'Sorting pack content from your additions'); await this.labelIfPossible(instId); } else await this.label(instId).catch(() => {});
     report(0.01, 'Backing up');
-    const backup = await this.backup(instId, { action, from: inst.pack.versionName, to: null, versionId: inst.pack.versionId }, { overrides: [...shipped.keys()] });
+    const backup = await this.backup(instId, { action, layer: 'pack', packName: inst.pack.name, from: inst.pack.versionName, to: null, versionId: inst.pack.versionId }, { overrides: [...shipped.keys()] });
     const entries = await this.freshEntries(instId);
     const off = new Set();
     for (const t of Object.keys(TYPE_DIR)) {
       for (const it of await this.instances.listContent(instId, t)) {
-        if (!it.fromPack || it.enabled) continue;
+        if (layerOf(it) !== 'pack' || it.enabled) continue;
         const e = entries[it.file] || {};
         if (e.projectId != null && e.source) off.add(`${e.source}:${e.projectId}`);
         if (e.meta?.modId) off.add(`mod:${e.meta.modId}`);
@@ -783,7 +853,7 @@ class PackLink {
       }
     }
     if (!keepAdditions) {
-      const mine = Object.keys(entries).filter((rel) => !entries[rel].fromPack && contentType(rel));
+      const mine = Object.keys(entries).filter((rel) => layerOf(entries[rel]) === 'mine' && contentType(rel)); // the second pack's layer stays
       await this.content.removeFiles(instId, mine);
     }
     const r = await this.modpacks.installFromSource({ source: inst.pack.source, projectId: inst.pack.projectId, versionId, instanceId: instId, keepFiles, report: (p, msg) => report(0.03 + 0.85 * (p ?? 0), msg) });
@@ -795,22 +865,32 @@ class PackLink {
     // Your own copy of something the pack now ships: the pack's copy wins.
     const removedCovered = [];
     const keptDuplicates = [];
+    const secondCovered = [];
     if (manifest) {
-      const packModIds = new Set(Object.values(after).filter((e) => e.fromPack && e.meta?.modId).map((e) => e.meta.modId));
+      const packModIds = new Set(Object.values(after).filter((e) => layerOf(e) === 'pack' && e.meta?.modId).map((e) => e.meta.modId));
       const found = additionsCoveredBy(after, manifest, packModIds);
       // The ones the review offered and the user ticked count too (a name match the manifest alone can't see); unticked ones stay.
       const keep = new Set(keepCovered || []);
-      const ticked = (removeCovered || []).filter((rel) => after[rel] && !after[rel].fromPack && contentType(rel));
+      const ticked = (removeCovered || []).filter((rel) => after[rel] && layerOf(after[rel]) === 'mine' && contentType(rel));
       const covered = [...new Set([...found, ...ticked])].filter((rel) => !keep.has(rel));
       for (const rel of covered) removedCovered.push(after[rel]?.title || after[rel]?.meta?.name || prettyName(rel));
-      for (const rel of keep) if (after[rel] && !after[rel].fromPack) keptDuplicates.push(after[rel].title || after[rel].meta?.name || prettyName(rel));
-      if (covered.length) await this.content.removeFiles(instId, covered);
+      for (const rel of keep) if (after[rel] && layerOf(after[rel]) === 'mine') keptDuplicates.push(after[rel].title || after[rel].meta?.name || prettyName(rel));
+      // The second pack's copy of a mod the main pack now ships: the main pack wins, so the second pack's copy goes.
+      const p2 = hasSecondPack(await this.instances.get(instId)) ? additionsCoveredBy(after, manifest, packModIds, 'pack2') : [];
+      for (const rel of p2) secondCovered.push(after[rel]?.title || after[rel]?.meta?.name || prettyName(rel));
+      if (covered.length || p2.length) await this.content.removeFiles(instId, [...covered, ...p2]);
+    }
+    // Two packs: the installer set the main pack's loader build; the newer build of the two is used.
+    const now0 = await this.instances.get(instId);
+    if (hasSecondPack(now0)) {
+      const pick = pickLoader(now0.loader, now0.pack2.loader);
+      if (JSON.stringify(pick.loader) !== JSON.stringify(now0.loader)) await this.instances.update(instId, { loader: pick.loader });
     }
     // Pack mods you had turned off stay off.
     let keptOff = 0;
     if (keepDisabled && off.size) {
       for (const [rel, e] of Object.entries(after)) {
-        if (!e.fromPack || !contentType(rel)) continue;
+        if (layerOf(e) !== 'pack' || !contentType(rel)) continue;
         const keys = [`stem:${fileStem(rel)}`, e.projectId != null && e.source ? `${e.source}:${e.projectId}` : null, e.meta?.modId ? `mod:${e.meta.modId}` : null].filter(Boolean);
         if (keys.some((k) => off.has(k)) && (await exists(this.instances.contentPath(instId, rel, true)))) { await this.content.setEnabled(instId, rel, false); keptOff++; }
       }
@@ -820,8 +900,8 @@ class PackLink {
     const rec = await readJson(recFile, {});
     await writeJson(recFile, { ...rec, to: now.pack?.versionName });
     report(1, 'Done');
-    return { ...r, backup, removedCovered, keptDuplicates, keptOff };
+    return { ...r, backup, removedCovered, keptDuplicates, keptOff, secondCovered };
   }
 }
 
-module.exports = { PackLink, readPackArchive, planLabels, comparePacks, additionsCoveredBy, fileStem, fileKey };
+module.exports = { PackLink, readPackArchive, planLabels, comparePacks, additionsCoveredBy, pickLoader, packFileOf, fileStem, fileKey, prettyName, RECORD_FILE_2 };

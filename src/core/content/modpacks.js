@@ -5,7 +5,12 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const AdmZip = require('adm-zip');
-const { TYPE_DIR, CONTENT_EXT } = require('../instances');
+const { TYPE_DIR, CONTENT_EXT, layerOf } = require('../instances');
+
+/** The content.json fields that put a file in a pack's layer: the main pack ('pack') or the second one ('pack2'). The main pack wins a file both ship. */
+function layerMark(layer = 'pack') {
+  return layer === 'pack2' ? { fromPack: false, fromPack2: true } : { fromPack: true, fromPack2: undefined };
+}
 const { CurseForge } = require('../sources/curseforge');
 const { parseLoaderId } = require('../loaders');
 const { readModMetadata } = require('./metadata');
@@ -121,7 +126,8 @@ class Modpacks {
       zip.writeZip(path.join(backupDir, `config-before-update-${stamp}.zip`));
     }
     const idx = await this.instances.readIndex(instId);
-    const packFiles = Object.entries(idx.files).filter(([, e]) => e.fromPack).map(([rel]) => rel);
+    // Only the main pack's own files: the second pack's layer and your additions stay.
+    const packFiles = Object.entries(idx.files).filter(([, e]) => layerOf(e) === 'pack').map(([rel]) => rel);
     await this.content.removeFiles(instId, packFiles);
   }
 
@@ -181,11 +187,25 @@ class Modpacks {
     throw lastErr;
   }
 
-  /** Writes (or clears) the list of files that couldn't be downloaded, in content.json, with what's needed to try again. */
-  async recordFailures(instId, records) {
+  /**
+   * Writes (or clears) the list of files that couldn't be downloaded, in content.json, with what's needed to try again.
+   * Per layer: the main pack's install replaces only the main pack's list, the second pack's only its own.
+   */
+  async recordFailures(instId, records, layer = 'pack') {
     await this.instances.withIndex(instId, (idx) => {
-      if (records.length) idx.failed = Object.fromEntries(records.map((r) => [r.path, r]));
+      const others = Object.values(idx.failed || {}).filter((r) => (r.layer || 'pack') !== layer);
+      const all = [...others, ...records.map((r) => ({ ...r, layer }))];
+      if (all.length) idx.failed = Object.fromEntries(all.map((r) => [r.path, r]));
       else delete idx.failed;
+    });
+  }
+
+  /** A second-pack file that came in on a retry keeps what its pack ships (the record of the failed file carries it). */
+  async markPack2Files(instId, records) {
+    const withFile = records.filter((r) => r.packFile);
+    if (!withFile.length) return;
+    await this.instances.withIndex(instId, (idx) => {
+      for (const r of withFile) if (idx.files[r.path] && layerOf(idx.files[r.path]) === 'pack2') idx.files[r.path].packFile = r.packFile;
     });
   }
 
@@ -209,7 +229,7 @@ class Modpacks {
   // ---- recording where files came from -------------------------------------------------------
 
   /** Looks downloaded .mrpack files up on Modrinth (by hash) and records them in content.json. */
-  async indexMrpackFiles(instId, gameDir, files, warnings = []) {
+  async indexMrpackFiles(instId, gameDir, files, warnings = [], layer = 'pack') {
     const sha1s = files.map((f) => f.hashes?.sha1).filter(Boolean);
     let bySha = {};
     let projects = new Map();
@@ -230,19 +250,19 @@ class Modpacks {
         idx.files[rel] = {
           ...(idx.files[rel] || {}),
           source: v ? 'modrinth' : 'local', projectId: v?.projectId, versionId: v?.id, versionName: v?.versionNumber,
-          title: p?.title, icon: p?.icon, projectUrl: p?.url, slug: p?.slug, sha1: f.hashes?.sha1, fileUrl: f.downloads?.[0], fromPack: true, meta,
+          title: p?.title, icon: p?.icon, projectUrl: p?.url, slug: p?.slug, sha1: f.hashes?.sha1, fileUrl: f.downloads?.[0], ...layerMark(layer), meta,
         };
       }
     });
   }
 
-  async indexCurseForgeItems(instId, items) {
+  async indexCurseForgeItems(instId, items, layer = 'pack') {
     await this.instances.withIndex(instId, async (idx) => {
       for (const j of items) {
         const meta = j.type === 'mod' && (await exists(j.dest)) ? readModMetadata(j.dest) : null;
         idx.files[j.rel] = {
           source: 'curseforge', projectId: j.projectId, versionId: j.versionId, title: j.title, versionName: j.versionName,
-          icon: j.icon, projectUrl: j.projectUrl, sha1: j.sha1, fileUrl: j.url, fromPack: true, meta,
+          icon: j.icon, projectUrl: j.projectUrl, sha1: j.sha1, fileUrl: j.url, ...layerMark(layer), meta,
         };
       }
     });
@@ -253,7 +273,7 @@ class Modpacks {
    * "Pack" badge instead of "Local" and are left out of the "not linked" notice and the lookups.
    * keepIdentified: don't touch files already linked to a Modrinth / CurseForge project.
    */
-  async recordPackShipped(instId, gameDir, rels, { keepIdentified = false } = {}) {
+  async recordPackShipped(instId, gameDir, rels, { keepIdentified = false, layer = 'pack' } = {}) {
     const list = [...new Set(rels.map(normRel))].filter((r) => contentType(r));
     if (!list.length) return 0;
     let marked = 0;
@@ -266,7 +286,7 @@ class Modpacks {
         idx.files[rel] = {
           ...(idx.files[rel] || {}),
           source: 'pack', projectId: undefined, versionId: undefined, versionName: undefined, title: undefined, icon: undefined, projectUrl: undefined, slug: undefined,
-          fromPack: true, sha1: await hashFile(present, 'sha1'), meta: rel.startsWith('mods/') ? readModMetadata(present) : null,
+          ...layerMark(layer), sha1: await hashFile(present, 'sha1'), meta: rel.startsWith('mods/') ? readModMetadata(present) : null,
           metaSize: undefined, metaMtime: undefined,
         };
         marked++;
@@ -579,11 +599,16 @@ class Modpacks {
     const stillFailed = new Map(errors.map((e) => [e.item.path, e.error]));
     const fixed = records.filter((r) => !stillFailed.has(r.path));
     const warnings = [];
-    await this.indexMrpackFiles(instId, gameDir, fixed.filter((r) => r.source !== 'curseforge').map((r) => ({ path: r.path, hashes: r.hashes, downloads: r.urls, fileSize: r.size })), warnings);
-    await this.indexCurseForgeItems(instId, fixed.filter((r) => r.source === 'curseforge').map((r) => ({
-      rel: r.path, dest: safeJoin(gameDir, r.path), url: r.urls[0], sha1: r.hashes?.sha1, ...r.cf,
-    })));
-    await this.recordFailures(instId, records.filter((r) => stillFailed.has(r.path)).map((r) => ({ ...r, error: describeError(stillFailed.get(r.path)), at: Date.now() })));
+    // Each file goes back into the layer it was missing from (main pack or second pack).
+    for (const layer of ['pack', 'pack2']) {
+      const mine = fixed.filter((r) => (r.layer || 'pack') === layer);
+      await this.indexMrpackFiles(instId, gameDir, mine.filter((r) => r.source !== 'curseforge').map((r) => ({ path: r.path, hashes: r.hashes, downloads: r.urls, fileSize: r.size })), warnings, layer);
+      await this.indexCurseForgeItems(instId, mine.filter((r) => r.source === 'curseforge').map((r) => ({
+        rel: r.path, dest: safeJoin(gameDir, r.path), url: r.urls[0], sha1: r.hashes?.sha1, ...r.cf,
+      })), layer);
+      if (layer === 'pack2') await this.markPack2Files(instId, mine);
+      await this.recordFailures(instId, records.filter((r) => (r.layer || 'pack') === layer && stillFailed.has(r.path)).map((r) => ({ ...r, error: describeError(stillFailed.get(r.path)), at: Date.now() })), layer);
+    }
     report(1, 'Done');
     return { retried: records.length, fixed: fixed.map((r) => r.path), failed: await this.failedDownloads(instId), blocked: [], warnings };
   }
@@ -696,4 +721,4 @@ class Modpacks {
   }
 }
 
-module.exports = { Modpacks, detectPackFormat, mrpackLoader, extractOverrides, contentType, normRel, DOWNLOAD_CONCURRENCY };
+module.exports = { Modpacks, detectPackFormat, mrpackLoader, extractOverrides, contentType, normRel, layerMark, DOWNLOAD_CONCURRENCY };

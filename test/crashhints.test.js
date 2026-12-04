@@ -51,7 +51,10 @@ test('a hint finds the installed file by mod id or file name, so the page can of
     { file: 'mods/oddname.jar', fileName: 'oddname.jar', title: 'Odd', modId: null, enabled: false },
   ];
   const a = attachFiles({ kind: 'incompatible', modId: 'letmedespawn' }, items);
-  assert.deepEqual(a.file, { rel: 'mods/letmedespawn-neoforge-1.21.1-1.26.11.1.jar', title: 'Let Me Despawn', enabled: true, fromPack: false });
+  assert.deepEqual(a.file, { rel: 'mods/letmedespawn-neoforge-1.21.1-1.26.11.1.jar', title: 'Let Me Despawn', enabled: true, fromPack: false, layer: 'mine' });
+  // A second linked pack's file is locked like the main pack's (layerOf): the page offers turning it off, never removing it.
+  const p2 = attachFiles({ kind: 'incompatible', modId: 'iris' }, items.map((i) => (i.modId === 'iris' ? { ...i, fromPack2: true } : i)));
+  assert.deepEqual([p2.file.fromPack, p2.file.layer], [true, 'pack2']);
   assert.equal(attachFiles({ kind: 'incompatible', modId: 'oddname' }, items).file.rel, 'mods/oddname.jar', 'falls back to the file name');
   assert.equal(attachFiles({ kind: 'incompatible', modId: 'notinstalled' }, items).file, undefined);
   assert.equal(attachFiles({ kind: 'missing', modId: 'sodium', requestedBy: 'iris' }, items).requestedByTitle, 'Iris Shaders');

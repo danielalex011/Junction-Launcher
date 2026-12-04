@@ -81,15 +81,20 @@ async function renderContentTab(inst, type, root, token) {
   // A linked modpack: the pack's files are the bottom layer (locked), your additions sit on top.
   const linked = Boolean(inst.linked);
   const packName = inst.pack?.name || 'the modpack';
-  let origin = 'all'; // all | pack | mine | changed | off
+  // A second linked pack is its own locked layer, between your additions and the main pack.
+  const pack2Name = linked && inst.pack2?.name ? inst.pack2.name : null;
+  const layerName = (i) => (layerOf(i) === 'pack2' ? pack2Name || 'the second modpack' : packName);
+  let origin = 'all'; // all | pack | pack2 | mine | changed | off
   let authors = {};
-  const isLocked = (i) => linked && i.fromPack;
+  let pack2Missing = null; // { files, configs } of the second pack that aren't here (from its record; null = none or unknown)
+  const isLocked = (i) => linked && layerOf(i) !== 'mine';
   const chips = h('div', { class: 'chips' });
   const ORIGINS = [
     ['all', 'All', () => true],
-    ['pack', 'From the pack', (i) => i.fromPack],
-    ['mine', 'Added by you', (i) => !i.fromPack],
-    ['changed', 'Changed', (i) => i.fromPack && i.packChanged],
+    ['pack', pack2Name ? 'Main pack' : 'From the pack', (i) => layerOf(i) === 'pack'],
+    ...(pack2Name ? [['pack2', 'Second pack', (i) => layerOf(i) === 'pack2']] : []),
+    ['mine', 'Added by you', (i) => layerOf(i) === 'mine'],
+    ['changed', 'Changed', (i) => layerOf(i) !== 'mine' && i.packChanged],
     ['off', 'Turned off', (i) => !i.enabled],
   ];
   const originPred = () => (ORIGINS.find((o) => o[0] === origin) || ORIGINS[0])[2];
@@ -108,8 +113,8 @@ async function renderContentTab(inst, type, root, token) {
   const shownItems = () => {
     const pred = linked ? originPred() : () => true;
     const list = items.filter((i) => pred(i) && (!filter || `${i.title} ${i.fileName} ${i.modId || ''} ${authors[i.file] || ''}`.toLowerCase().includes(filter)));
-    // Your additions on top, the pack underneath.
-    return linked ? [...list.filter((i) => !i.fromPack), ...list.filter((i) => i.fromPack)] : list;
+    // Your additions on top, then the second pack, the main pack underneath.
+    return linked ? ['mine', 'pack2', 'pack'].flatMap((l) => list.filter((i) => layerOf(i) === l)) : list;
   };
   const selectedItems = () => items.filter((i) => selected.has(i.file));
 
@@ -267,7 +272,7 @@ async function renderContentTab(inst, type, root, token) {
     }
     const dups = items.filter((i) => i.duplicateOf);
     // On a linked pack only your additions count: the pack's files are never updated one by one.
-    const unknown = items.filter((i) => i.source === 'local' && !(linked && i.fromPack));
+    const unknown = items.filter((i) => i.source === 'local' && !(linked && layerOf(i) !== 'mine'));
     notices.replaceChildren(
       dups.length ? h('div', { class: 'notice warn' }, icon('alert'), h('div', null,
         h('div', null, `${dups.length} duplicate mod${dups.length > 1 ? 's' : ''} found (the same mod installed twice, e.g. from both Modrinth and CurseForge). Minecraft will refuse to start like this.`),
@@ -366,15 +371,22 @@ async function renderContentTab(inst, type, root, token) {
       renderList();
     }) }] : []),
     ...(it.url ? [{ label: `Open on ${SRC[it.source]}`, icon: 'external', onClick: () => call('shell:open', it.url) }] : []),
-    { label: 'Why is this locked?', icon: 'lock', onClick: () => toast(`${it.title} is part of ${packName}, so it changes only with pack updates. You can turn it off if it causes problems; that choice is kept when the pack updates. To change it anyway, unlink the modpack in Settings.`, 'info', 10000) },
+    { label: 'Why is this locked?', icon: 'lock', onClick: () => toast(`${it.title} is part of ${layerName(it)}, so it changes only with pack updates. You can turn it off if it causes problems; that choice is kept when the pack updates. To change it anyway, unlink ${layerOf(it) === 'pack2' ? layerName(it) : 'the modpack'} in Settings.`, 'info', 10000) },
   ]);
   const packRows = (shown) => {
     const out = [];
-    const mine = shown.filter((i) => !i.fromPack);
-    const pack = shown.filter((i) => i.fromPack);
-    const groupRow = (label, n, sub) => h('div', { class: 'item group-row' }, h('div', { class: 'g-label' }, label, h('span', { class: 'count' }, String(n)), sub ? h('span', { class: 'faint', style: { fontWeight: 400 } }, sub) : null));
+    const mine = shown.filter((i) => layerOf(i) === 'mine');
+    const pack2 = shown.filter((i) => layerOf(i) === 'pack2');
+    const pack = shown.filter((i) => layerOf(i) === 'pack');
+    const groupRow = (label, n, sub, extra = null) => h('div', { class: 'item group-row' }, h('div', { class: 'g-label' }, label, h('span', { class: 'count' }, String(n)), sub ? h('span', { class: 'faint', style: { fontWeight: 400 } }, sub) : null, extra));
     if (origin === 'all' && mine.length) out.push(groupRow('Added by you', mine.length, 'These keep all the normal controls.'));
     for (const it of mine) out.push(packRow(it));
+    // The second pack's layer; "Add missing files" is its own step with a review (only from the mods list: the count covers every type).
+    const addBtn = type === 'mod' && pack2Missing
+      ? h('button', { class: 'btn sm', type: 'button', style: { marginLeft: 'auto' }, title: `${missingText(pack2Missing)} of ${pack2Name} aren't in this instance yet. Shows what would be added first.`, onclick: () => addMissingDialog(inst, refresh) }, icon('download', 14), `Add missing files (${pack2Missing.files || pack2Missing.configs})`)
+      : null;
+    if (origin === 'all' && pack2Name && (pack2.length || addBtn)) out.push(groupRow(`From ${pack2Name}`, pack2.length, 'Second pack, locked: the main pack wins where both have a file.', addBtn));
+    for (const it of pack2) out.push(packRow(it));
     if (origin === 'all' && pack.length) out.push(groupRow(`From ${packName}`, pack.length, 'Locked: they change with pack updates. You can still turn them off.'));
     for (const it of pack) out.push(packRow(it));
     return out;
@@ -383,7 +395,7 @@ async function renderContentTab(inst, type, root, token) {
     const locked = isLocked(it);
     const up = locked ? null : updates.get(it.file);
     const box = h('input', {
-      type: 'checkbox', class: 'sel', disabled: locked, title: locked ? `Part of ${packName}: not included in bulk actions` : 'Select (Shift+click for a range)',
+      type: 'checkbox', class: 'sel', disabled: locked, title: locked ? `Part of ${layerName(it)}: not included in bulk actions` : 'Select (Shift+click for a range)',
       onmousedown: (e) => { if (e.shiftKey) e.preventDefault(); },
       onclick: (e) => onRowBox(it, e),
     });
@@ -394,10 +406,13 @@ async function renderContentTab(inst, type, root, token) {
         },
       }), h('span'));
     const info = packUi.info.get(inst.id);
-    const marker = it.fromPack
+    const layer = layerOf(it);
+    const marker = layer === 'pack'
       ? h('span', { class: 'origin pack', title: `From ${packName}${it.packChanged ? ' (changed: not the pack’s version of this file)' : ''}` }, avatar({ icon: info?.icon || inst.iconSrc || inst.icon, title: packName }, 'xs'))
-      : h('span', { class: 'origin you', title: 'You added this' }, 'You');
-    const row = h('div', { class: `item ${it.enabled ? '' : 'disabled'} ${it.fromPack ? 'from-pack' : 'mine'}` },
+      : layer === 'pack2'
+        ? h('span', { class: 'origin pack pack2', title: `From ${layerName(it)} (second pack)` }, avatar({ icon: null, title: layerName(it) }, 'xs'))
+        : h('span', { class: 'origin you', title: 'You added this' }, 'You');
+    const row = h('div', { class: `item ${it.enabled ? '' : 'disabled'} ${layer !== 'mine' ? 'from-pack' : 'mine'}${layer === 'pack2' ? ' from-pack2' : ''}` },
       box,
       marker,
       pageLink(it, avatar({ icon: it.icon, title: it.title }, 'sm')),
@@ -414,7 +429,7 @@ async function renderContentTab(inst, type, root, token) {
       h('div', { class: 'c-switch' }, sw),
       h('div', { class: 'i-actions' },
         locked
-          ? h('button', { class: `btn ghost icon lock-btn ${it.packChanged ? 'changed' : ''}`, type: 'button', title: `Part of ${packName}. It changes with pack updates.${it.packChanged ? ' Click to restore the pack\'s version.' : ''}`, onclick: (e) => lockMenu(e.currentTarget, it) }, icon('lock', 15))
+          ? h('button', { class: `btn ghost icon lock-btn ${it.packChanged ? 'changed' : ''}`, type: 'button', title: `Part of ${layerName(it)}. It changes with pack updates.${it.packChanged ? ' Click to restore the pack\'s version.' : ''}`, onclick: (e) => lockMenu(e.currentTarget, it) }, icon('lock', 15))
           : [
             up ? h('button', { class: 'btn sm primary', type: 'button', title: `Update to ${up.next}`, onclick: () => reviewUpdates([up]) }, icon('arrowUp', 14)) : null,
             h('button', { class: 'btn ghost icon', type: 'button', title: 'More', onclick: (e) => rowMenu(e.currentTarget, it) }, icon('more')),
@@ -466,8 +481,17 @@ async function renderContentTab(inst, type, root, token) {
     } }, icon('file'), 'Add files'),
     h('button', { class: 'btn primary', type: 'button', onclick: () => go('browse', { type, instanceId: inst.id }) }, icon('plus'), `Add ${type === 'mod' ? 'mods' : TYPES[type].toLowerCase()}`));
   if (linked) updateBtn.title = `Checks the files you added. ${packName}'s own files update with the pack.`;
-  root.replaceChildren(toolbar, linked ? chips : null, notices, listBox, bar);
+  // Mods list of a "pack + template" instance: offer to link the template's own pack as a second pack (its own review).
+  const pack2Slot = linked && type === 'mod' && !pack2Name ? convertBanner(inst, refresh) : null;
+  root.replaceChildren(toolbar, linked ? chips : null, pack2Slot, notices, listBox, bar);
   renderList();
+  if (pack2Name && type === 'mod') {
+    call('pack2:summary', inst.id).then((s) => {
+      if (stale(token) || !document.body.contains(listBox) || !s) return;
+      pack2Missing = s.missing ? { files: s.missingFiles, configs: s.missingConfigs } : null;
+      renderList();
+    }).catch(() => {});
+  }
 
   // Keyboard: Ctrl+A selects everything shown, Esc clears the selection.
   if (contentKeyHandler) document.removeEventListener('keydown', contentKeyHandler);

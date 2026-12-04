@@ -3,7 +3,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
-const { TYPE_DIR, DIR_TYPE, isLinkedPack } = require('../instances');
+const { TYPE_DIR, DIR_TYPE, isLinkedPack, layerOf } = require('../instances');
 const { compatibleLoaders } = require('../sources');
 const { CurseForge, LOADER_TYPE } = require('../sources/curseforge');
 const { curseFingerprintFile } = require('../sources/fingerprint');
@@ -78,7 +78,7 @@ class ContentManager {
     for (const t of Object.keys(TYPE_DIR)) {
       for (const it of await this.instances.listContent(instId, t)) {
         if (it.projectId != null && it.source !== 'local') {
-          out.projects[`${it.source}:${it.projectId}`] = { file: it.file, versionId: it.versionId != null ? String(it.versionId) : null, enabled: it.enabled, type: t, fromPack: it.fromPack };
+          out.projects[`${it.source}:${it.projectId}`] = { file: it.file, versionId: it.versionId != null ? String(it.versionId) : null, enabled: it.enabled, type: t, fromPack: layerOf(it) === 'pack', layer: layerOf(it) };
         }
         out.titles.push(matchKey(it.title));
         if (it.modId) out.modIds.push(matchKey(it.modId));
@@ -88,12 +88,17 @@ class ContentManager {
   }
 
   /** Summary of what's installed, for duplicate / dependency checks. */
-  /** The files of a linked modpack that only the pack may change (empty for other instances). */
+  /** The files of a linked modpack (either pack's layer) that only the pack may change (empty for other instances). */
   async lockedRels(instId, rels = null) {
     const inst = await this.instances.get(instId);
     if (!isLinkedPack(inst)) return [];
     const idx = await this.instances.readIndex(instId);
-    return (rels || Object.keys(idx.files)).filter((r) => idx.files[r]?.fromPack);
+    return (rels || Object.keys(idx.files)).filter((r) => idx.files[r] && layerOf(idx.files[r]) !== 'mine');
+  }
+
+  /** "already included in <pack>" for a file in one of the packs' layers. */
+  packNameOf(inst, entry) {
+    return layerOf(entry) === 'pack2' ? inst.pack2?.name || 'the second modpack' : 'the modpack';
   }
 
   async installedSummary(instId) {
@@ -132,8 +137,8 @@ class ContentManager {
       // The modpack already has it: never a second copy, and the pack's own file stays as the pack set it.
       if (linked) {
         const rel0 = summary.byProject.get(key) || summary.titles.get(matchKey(title));
-        if (rel0 && summary.idx.files[rel0]?.fromPack) {
-          result.skipped.push({ title, reason: 'already included in the modpack' });
+        if (rel0 && summary.idx.files[rel0] && layerOf(summary.idx.files[rel0]) !== 'mine') {
+          result.skipped.push({ title, reason: `already included in ${this.packNameOf(inst, summary.idx.files[rel0])}` });
           continue;
         }
       }
@@ -175,9 +180,9 @@ class ContentManager {
       // Same mod id already present (e.g. from the other platform)?
       if (meta?.modId && summary.modIds.has(meta.modId) && summary.modIds.get(meta.modId) !== rel) {
         const other = summary.modIds.get(meta.modId);
-        if (linked && summary.idx.files[other]?.fromPack) {
+        if (linked && summary.idx.files[other] && layerOf(summary.idx.files[other]) !== 'mine') {
           await fsp.rm(dest, { force: true });
-          result.skipped.push({ title, reason: 'already included in the modpack' });
+          result.skipped.push({ title, reason: `already included in ${this.packNameOf(inst, summary.idx.files[other])}` });
           continue;
         }
         if (job.explicit) {
@@ -594,8 +599,8 @@ class ContentManager {
       for (const item of await this.instances.listContent(instId, t)) all.push({ ...item, type: t });
     }
     const idx = await this.instances.readIndex(instId);
-    // A linked modpack's own files follow the pack (its updates), so only your additions are checked.
-    if (isLinkedPack(inst)) for (let k = all.length - 1; k >= 0; k--) if (all[k].fromPack) all.splice(k, 1);
+    // A linked modpack's own files (either pack) follow the pack (its updates), so only your additions are checked.
+    if (isLinkedPack(inst)) for (let k = all.length - 1; k >= 0; k--) if (layerOf(all[k]) !== 'mine') all.splice(k, 1);
     const updates = [];
     const loaders = compatibleLoaders(inst.loader?.type, inst.mcVersion);
 
@@ -831,13 +836,15 @@ class ContentManager {
     await fsp.copyFile(filePath, dest);
     const st = await fsp.stat(dest);
     const meta = blockedItem.rel.startsWith('mods/') ? readModMetadata(dest) : null;
+    // Which layer it goes in: the second pack's blocked files say so (layer 'pack2'), the main pack's have fromPack.
+    const layer = blockedItem.layer === 'pack2' ? 'pack2' : layerOf(blockedItem);
     await this.instances.withIndex(instId, (idx) => {
       idx.files[blockedItem.rel] = {
         source: blockedItem.source, projectId: blockedItem.projectId, versionId: blockedItem.versionId, title: blockedItem.title,
         versionName: blockedItem.versionName, icon: blockedItem.icon, projectUrl: blockedItem.projectUrl, sha1: blockedItem.sha1,
-        fromPack: Boolean(blockedItem.fromPack), meta, metaSize: st.size, metaMtime: st.mtimeMs, installedAt: Date.now(),
+        fromPack: layer === 'pack', fromPack2: layer === 'pack2' || undefined, meta, metaSize: st.size, metaMtime: st.mtimeMs, installedAt: Date.now(),
         // a pack file keeps what the pack ships, as labelling would record it ("Restore pack version")
-        ...(blockedItem.fromPack ? { packFile: { rel: blockedItem.rel, sha1: blockedItem.sha1 || null, sha512: null, size: blockedItem.size || null, urls: [], override: false, source: blockedItem.source, projectId: blockedItem.projectId, versionId: blockedItem.versionId } } : {}),
+        ...(layer !== 'mine' ? { packFile: { rel: blockedItem.rel, sha1: blockedItem.sha1 || null, sha512: null, size: blockedItem.size || null, urls: [], override: false, source: blockedItem.source, projectId: blockedItem.projectId, versionId: blockedItem.versionId } } : {}),
       };
     });
   }

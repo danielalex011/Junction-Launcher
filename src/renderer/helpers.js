@@ -139,13 +139,21 @@ function avatar(item, size = '') {
 }
 
 /** A linked modpack that was also given a template ("Modpack + template"). Plain packs with a few hand-added mods are not. */
-function isCombined(inst) { return Boolean(inst?.linked && inst?.template?.name); }
+function isCombined(inst) { return Boolean(inst?.linked && (inst?.template?.name || inst?.pack2?.name)); }
+
+/** Which layer a content item is in: 'pack' (the main linked pack), 'pack2' (the second linked pack) or 'mine'. Same rule as core/instances.js. */
+function layerOf(item) {
+  if (item?.layer) return item.layer;
+  if (item?.fromPack) return 'pack';
+  if (item?.fromPack2) return 'pack2';
+  return 'mine';
+}
 
 /** The instance picture; for a combined instance with a small round "layers" badge on its bottom-right corner (the shape says it, not just the colour). */
 function instAvatar(inst, size = '') {
   const av = avatar(inst, size);
   if (!isCombined(inst)) return av;
-  const tip = `Modpack + template: ${inst.template.name}`;
+  const tip = inst.pack2?.name ? `Two modpacks: ${inst.pack.name} + ${inst.pack2.name}` : `Modpack + template: ${inst.template.name}`;
   return h('span', { class: 'av-wrap' }, av, h('span', { class: 'av-badge', title: tip, role: 'img', 'aria-label': tip }, icon('layers', 11)));
 }
 
@@ -157,6 +165,7 @@ function addedBadge(inst, count) {
   const n = Number(count) || 0;
   const tpl = inst?.template?.name;
   const items = `${n} ${n === 1 ? 'item' : 'items'} added by you`;
+  if (isCombined(inst) && inst.pack2?.name) return h('span', { class: 'badge combo plain', title: `Second modpack: ${inst.pack2.name}${n > 0 ? ` · ${items}` : ''}` }, icon('layers', 12), 'Two packs');
   if (isCombined(inst)) return h('span', { class: 'badge combo plain', title: `Template: ${tpl}${n > 0 ? ` · ${items}` : ''}` }, icon('layers', 12), 'Pack + template');
   if (n < 1) return null;
   return h('span', { class: 'badge plain', title: `${tpl ? `Template: ${tpl} · ` : ''}${items}` }, `+ ${n} added`);

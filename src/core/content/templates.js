@@ -5,7 +5,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
-const { TYPE_DIR, isLinkedPack } = require('../instances');
+const { TYPE_DIR, isLinkedPack, layerOf } = require('../instances');
 const { ensureDir, exists, readJson, writeJson, copyDir, safeJoin, slugify, shortId, pool, matchKey } = require('../util');
 const { CancelledError } = require('../taskcontext');
 const { describeError } = require('../http');
@@ -99,7 +99,7 @@ class Templates {
     for (const inst of await this.instances.list()) {
       if (!isLinkedPack(inst) || inst.template) continue;
       const idx = await this.instances.readIndex(inst.id).catch(() => null);
-      const added = Object.entries(idx?.files || {}).filter(([rel, f]) => !f.fromPack && /^(mods|resourcepacks|shaderpacks)\//.test(rel));
+      const added = Object.entries(idx?.files || {}).filter(([rel, f]) => layerOf(f) === 'mine' && /^(mods|resourcepacks|shaderpacks)\//.test(rel));
       if (added.length < minAdded) continue;
       const fits = sets.filter((s) => added.filter(([, f]) => f.projectId != null && s.keys.has(`${f.source}:${f.projectId}`)).length / added.length >= minCover);
       if (fits.length !== 1) continue; // none, or ambiguous
@@ -171,6 +171,8 @@ class Templates {
         id, name, created: Date.now(), mcVersion: inst.mcVersion, loader: { type: inst.loader?.type || 'vanilla' },
         include: { configs: Boolean(include.configs), options: Boolean(include.options), resourcepacks: Boolean(include.resourcepacks), shaders: Boolean(include.shaders) },
         content: contentByType, files, skipped,
+        // The pack it was made from, so an instance that gets this template on top of another pack can later link it as a second pack.
+        ...(isLinkedPack(inst) ? { sourcePack: { source: inst.pack.source, projectId: String(inst.pack.projectId), versionId: String(inst.pack.versionId), name: inst.pack.name, versionName: inst.pack.versionName || null } } : {}),
       };
       await writeJson(path.join(root, 'template.json'), t);
       return this.summary(t);
@@ -195,14 +197,14 @@ class Templates {
   }
 
   /**
-   * What an instance already has, for matching: [{ type, rel, title, modId, source, projectId, slug, fromPack, enabled }].
+   * What an instance already has, for matching: [{ type, rel, title, modId, source, projectId, slug, fromPack, layer, enabled }].
    * (listContent first, so the jar metadata in content.json is up to date.)
    */
   async haveList(instId) {
     const out = [];
     for (const type of TYPES) {
       for (const it of await this.instances.listContent(instId, type)) {
-        out.push({ type, rel: it.file, title: it.title, modId: it.modId, source: it.source, projectId: it.projectId, fromPack: it.fromPack, enabled: it.enabled });
+        out.push({ type, rel: it.file, title: it.title, modId: it.modId, source: it.source, projectId: it.projectId, fromPack: layerOf(it) === 'pack', layer: layerOf(it), enabled: it.enabled });
       }
     }
     const idx = await this.instances.readIndex(instId);
@@ -298,7 +300,10 @@ class Templates {
         const base = { type, source: p.source, projectId: p.projectId, title: p.title, icon: p.icon || null };
         const there = haveOf(type, { source: p.source, projectId: p.projectId, modId: p.modId, title: p.title });
         if (type === 'mod' && loaderType === 'vanilla') items.push({ ...base, status: 'skipped', reason: 'Mods need a mod loader, and this instance is vanilla.' });
-        else if (there) items.push({ ...base, status: 'have', have: there.fromPack && linked ? 'pack' : 'instance', reason: there.fromPack && linked ? 'Already in the pack' : 'Already installed' });
+        else if (there) {
+          const inPack = linked && layerOf(there) !== 'mine'; // either linked pack's layer
+          items.push({ ...base, status: 'have', have: inPack ? 'pack' : 'instance', reason: inPack ? (layerOf(there) === 'pack2' ? `Already in ${inst.pack2?.name || 'the second pack'}` : 'Already in the pack') : 'Already installed' });
+        }
         else { const it = { ...base, status: 'unavailable', reason: '', modId: p.modId || null }; items.push(it); jobs.push(it); }
       }
     }

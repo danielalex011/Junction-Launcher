@@ -287,8 +287,9 @@ function resultCard(hit, inst, bctx = null) {
   const onInstalled = () => bctx?.refresh();
   const renderAction = () => {
     const match = inst ? installedMatch(hit, bctx?.installed) : null;
-    if (match?.fromPack && inst.linked) {
-      slot.replaceChildren(h('button', { class: 'btn installed', type: 'button', disabled: true, title: `Already included in ${inst.pack?.name || 'the modpack'}` }, icon('lock'), 'In the modpack'));
+    if (match && inst.linked && layerOf(match) !== 'mine') {
+      const name = layerOf(match) === 'pack2' ? inst.pack2?.name : inst.pack?.name;
+      slot.replaceChildren(h('button', { class: 'btn installed', type: 'button', disabled: true, title: `Already included in ${name || 'the modpack'}` }, icon('lock'), 'In the modpack'));
       return;
     }
     if (match) {

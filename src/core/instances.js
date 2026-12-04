@@ -20,6 +20,23 @@ function isLinkedPack(inst) {
   return Boolean(inst?.pack && ['modrinth', 'curseforge'].includes(inst.pack.source) && inst.pack.projectId != null);
 }
 
+/** A linked modpack that also follows a second modpack (`inst.pack2`, its own locked layer). The main pack still sets Minecraft and the loader. */
+function hasSecondPack(inst) {
+  return Boolean(isLinkedPack(inst) && inst.pack2 && ['modrinth', 'curseforge'].includes(inst.pack2.source) && inst.pack2.projectId != null);
+}
+
+/**
+ * Which layer a content.json entry (or a listContent item) belongs to: 'pack' (the main linked modpack's own file),
+ * 'pack2' (the second linked modpack's own file) or 'mine' (added by you, from a template too). The main pack wins:
+ * a file both packs ship is the main pack's.
+ */
+function layerOf(entry) {
+  if (entry?.fromPack) return 'pack';
+  if (entry?.fromPack2) return 'pack2';
+  if (entry?.layer === 'pack' || entry?.layer === 'pack2') return entry.layer; // a summary that carries the layer itself (listContent, haveList)
+  return 'mine';
+}
+
 /** 'client', 'server', 'both' or null, from Modrinth's client_side/server_side or the jar's environment. */
 function sideOf(entry) {
   const s = entry?.sides;
@@ -100,7 +117,7 @@ class Instances {
 
   async update(id, patch) {
     const inst = await this.get(id);
-    const allowed = ['name', 'mcVersion', 'loader', 'icon', 'pack', 'lastPlayed', 'playtimeMs', 'memoryMax', 'memoryMin', 'memoryMode', 'memoryWarnOff', 'jvmArgs', 'javaPath', 'resolution', 'joinServer', 'notes', 'importedFrom', 'originalIcon', 'iconVersion', 'unlinkedPack', 'template'];
+    const allowed = ['name', 'mcVersion', 'loader', 'icon', 'pack', 'lastPlayed', 'playtimeMs', 'memoryMax', 'memoryMin', 'memoryMode', 'memoryWarnOff', 'jvmArgs', 'javaPath', 'resolution', 'joinServer', 'notes', 'importedFrom', 'originalIcon', 'iconVersion', 'unlinkedPack', 'template', 'pack2', 'unlinkedPack2'];
     for (const k of allowed) if (k in patch) inst[k] = patch[k];
     await writeJson(path.join(this.instDir(id), 'instance.json'), inst);
     return inst;
@@ -249,8 +266,10 @@ class Instances {
         loader: entry.meta?.loader || null,
         pinned: Boolean(entry.pinned),
         removed: entry.removed ? { platform: entry.removed.platform, what: entry.removed.what } : null,
-        fromPack: Boolean(entry.fromPack),
-        packChanged: Boolean(entry.fromPack && entry.packChanged),
+        fromPack: layerOf(entry) === 'pack',
+        fromPack2: layerOf(entry) === 'pack2',
+        layer: layerOf(entry),
+        packChanged: Boolean(layerOf(entry) !== 'mine' && entry.packChanged),
         sides: entry.sides || null,
         // What a hash lookup found for this very file (both sites, when it's on both), for the mod page.
         pageAlts: entry.lookup && entry.sha1 && entry.lookup.sha1 === entry.sha1 && (entry.lookup.modrinth || entry.lookup.curseforge) ? [entry.lookup.modrinth, entry.lookup.curseforge].filter(Boolean) : null,
@@ -299,14 +318,14 @@ class Instances {
 
   /**
    * How many mods, resource packs and shaders were added by the user on top of a linked modpack ({ id: count }, only instances with a count above 0).
-   * Reads content.json only; a file counts when it is not one of the pack's own (`fromPack`).
+   * Reads content.json only; a file counts when it is in neither pack's layer (layerOf 'mine').
    */
   async addedCounts() {
     const out = {};
     for (const inst of await this.list()) {
       if (!isLinkedPack(inst)) continue;
       const idx = await this.readIndex(inst.id).catch(() => null);
-      const n = Object.entries(idx?.files || {}).filter(([rel, e]) => !e.fromPack && /^(mods|resourcepacks|shaderpacks)\//.test(rel)).length;
+      const n = Object.entries(idx?.files || {}).filter(([rel, e]) => layerOf(e) === 'mine' && /^(mods|resourcepacks|shaderpacks)\//.test(rel)).length;
       if (n > 0) out[inst.id] = n;
     }
     return out;
@@ -318,4 +337,4 @@ class Instances {
   }
 }
 
-module.exports = { Instances, tidyVersion, isLinkedPack, sideOf, TYPE_DIR, DIR_TYPE, CONTENT_EXT, ICON_EXT };
+module.exports = { Instances, tidyVersion, isLinkedPack, hasSecondPack, layerOf, sideOf, TYPE_DIR, DIR_TYPE, CONTENT_EXT, ICON_EXT };

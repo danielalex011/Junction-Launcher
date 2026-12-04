@@ -849,3 +849,13 @@ body.sb-compact .acct-wrap .theme-btn { width: 100%; height: 34px; }
 .update-bar-in { pointer-events: auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; max-width: 760px; background: var(--panel-2); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); border-radius: var(--radius); padding: 10px 12px 10px 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, .35); }
 .update-bar-in > .ico { color: var(--accent); display: grid; }
 .update-bar .ub-text { flex: 1; min-width: 180px; font-size: 13px; }
+
+/* Second linked modpack (v0.2.7): its own locked layer, marked with the combined-instance violet */
+.origin.pack2 .avatar { box-shadow: 0 0 0 1.5px var(--combo); }
+.item.from-pack2 .lock-btn { color: var(--combo); }
+.pack2-offer .btn { flex-shrink: 0; }
+.pack2-review { display: flex; flex-direction: column; gap: 12px; }
+.pack2-pick { display: flex; flex-direction: column; gap: 8px; }
+.pack2-pick select { max-width: 100%; }
+.pack-settings .ps-second { margin-bottom: 12px; }
+.pack-settings .ps-second .ps-installed { margin-bottom: 6px; border-color: color-mix(in srgb, var(--combo) 45%, var(--border)); }

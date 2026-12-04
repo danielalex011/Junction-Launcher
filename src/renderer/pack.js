@@ -362,6 +362,7 @@ function packSettingsSection(inst) {
         h('div', { class: 'i-title ellipsis' }, inst.pack.name),
         h('div', { class: 'muted small' }, `Version ${inst.pack.versionName || '?'} · ${SRC[inst.pack.source]}`)),
       h('button', { class: 'btn', type: 'button', onclick: () => switchVersionDialog(inst) }, icon('refresh'), 'Change version')),
+    inst.pack2 ? secondPackSettings(inst) : null,
     h('div', { class: 'ps-actions' },
       psAction('Repair', 'Downloads any pack file that is missing or damaged again. Your additions and configs are left alone.', h('button', { class: 'btn', type: 'button', onclick: () => repairFlow(inst) }, icon('refresh'), 'Repair')),
       psAction('Reinstall modpack', `Resets the pack's mods and configs to ${inst.pack.versionName}. A backup is made first.`, h('button', { class: 'btn', type: 'button', onclick: () => reinstallDialog(inst) }, icon('download'), 'Reinstall…')),
