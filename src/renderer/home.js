@@ -84,7 +84,9 @@ function updateRows(updates) {
   const rows = [];
   for (const u of updates) {
     const base = { instanceId: u.instanceId, name: u.name, icon: u.icon, iconSrc: u.iconSrc, iconVersion: u.iconVersion };
-    if (u.pack) rows.push({ ...base, what: `${u.pack.name ? `${packShort(u.pack.name)} ` : ''}${u.pack.versionName} available`, review: { instanceId: u.instanceId, pack: u.pack } });
+    // Both packs have a new version: the main pack's row also offers "Update both" (one review, one backup, one Undo).
+    const both = u.pack && u.pack2 ? { instanceId: u.instanceId, both: { main: { id: String(u.pack.versionId), versionNumber: u.pack.versionName }, second: { id: String(u.pack2.versionId), versionNumber: u.pack2.versionName } } } : null;
+    if (u.pack) rows.push({ ...base, what: `${u.pack.name ? `${packShort(u.pack.name)} ` : ''}${u.pack.versionName} available`, review: { instanceId: u.instanceId, pack: u.pack }, both });
     if (u.pack2) rows.push({ ...base, what: `${u.pack2.name ? `${packShort(u.pack2.name)} ` : ''}${u.pack2.versionName} available (second pack)`, review: { instanceId: u.instanceId, pack2: u.pack2 } });
     if (u.count) rows.push({ ...base, what: `${u.count} ${u.pack || u.pack2 ? 'mod ' : ''}update${u.count === 1 ? '' : 's'}`, review: { instanceId: u.instanceId, count: u.count } });
   }
@@ -175,6 +177,7 @@ function updatesBar(d) {
     avatar(r, 'sm'),
     h('div', { class: 'upd-mini-name ellipsis', title: r.name }, r.name),
     h('div', { class: 'muted small upd-mini-what ellipsis', title: r.what }, r.what),
+    r.both ? h('button', { class: 'btn sm', type: 'button', title: 'Both packs in one review, with one backup and one Undo', onclick: (e) => reviewHomeUpdates(r.both, e.currentTarget) }, 'Update both') : h('span'),
     h('button', { class: 'btn sm', type: 'button', onclick: (e) => reviewHomeUpdates(r.review, e.currentTarget) }, 'Review')))) : null;
   return h('div', { class: 'upd-wrap' }, bar, rows);
 }
@@ -250,6 +253,7 @@ async function reviewHomeUpdates(u, btn) {
   // A new modpack version: its review window lives on the instance page.
   if (u.pack) { go('instance', { id: u.instanceId, review: u.pack.versionId }); return; }
   if (u.pack2) { go('instance', { id: u.instanceId, tab: 'settings', review2: u.pack2.versionId }); return; }
+  if (u.both) { go('instance', { id: u.instanceId, tab: 'settings', reviewBoth: u.both }); return; }
   btn.disabled = true;
   try {
     const inst = await call('inst:get', u.instanceId).catch((e) => { if (/Instance not found/.test(e.message)) return null; throw e; });

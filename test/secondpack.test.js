@@ -566,3 +566,122 @@ test('the rule: nothing reads fromPack / fromPack2 directly except the two layer
   }
   assert.deepEqual(bad, []);
 });
+
+// ------------------------------------------------------------------ "Update both" (v0.2.9)
+const hashes = (dir) => Object.fromEntries(Object.entries(snapshot(dir)).map(([k, v]) => [k, v.split('@')[0]]));
+
+test('update both review: the main pack\'s own review first, the second pack worked out against its new files, nothing written', async () => {
+  const s = await withMissing();
+  const before = hashes(s.gd);
+  const p = await s.second.bothPreview(s.id, 'lan420', 'emb11');
+  assert.equal(p.both, true);
+  assert.deepEqual(p.blocked, { main: null, second: null });
+  assert.equal(p.alone, null);
+  assert.deepEqual([p.main.from.versionName, p.main.to.versionName, p.main.exact], ['4.1.9', '4.2.0', true]);
+  assert.ok(p.main.added.some((r) => r.rel === 'mods/bettercaves-3.0.jar'), 'the main pack\'s review as it is on its own');
+  assert.deepEqual([p.second.from.versionName, p.second.to.versionName, p.second.exact, p.second.layer], ['1.0', '1.1', true, 'pack2']);
+  assert.deepEqual(p.second.plan, { add: 3, remove: 2, keep: 1 });
+  assert.deepEqual(p.second.mainCovers, ['sodium-0.6.0', 'zoomify-2.15'], 'against Lantern 4.2.0: it ships Sodium (0.6.1) and Zoomify');
+  assert.equal(p.second.mainConfigs, 1);
+  assert.deepEqual(p.second.mainTakes, []);
+  assert.deepEqual([p.loader.from.version, p.loader.to.version], ['0.17.5', '0.17.6']);
+  assert.deepEqual(hashes(s.gd), before, 'the review writes no files');
+});
+
+test('update both: one task, one backup, both packs move; one Undo puts both back', async () => {
+  const s = await withMissing();
+  const before = hashes(s.gd);
+  const mine = fs.readFileSync(path.join(s.gd, 'mods', 'mine.jar'));
+  const hist0 = (await s.packs.history(s.id)).length;
+  const steps = [];
+  await assert.rejects(s.second.bothApply(s.id, 'lan420', 'emb11', { expect: { add: 9, remove: 2 } }), /changed since the review\. Nothing was changed/);
+  assert.equal((await s.packs.history(s.id)).length, hist0, 'a stale review makes no backup');
+  const r = await s.second.bothApply(s.id, 'lan420', 'emb11', { exactMain: true, exactSecond: true, expect: { add: 3, remove: 2 }, report: (p, m) => steps.push([p, m]) });
+  const inst = await s.instances.get(s.id);
+  assert.deepEqual([inst.pack.versionId, inst.pack2.versionId, inst.pack2.versionName, inst.loader.version], ['lan420', 'emb11', '1.1', '0.17.6']);
+  assert.deepEqual(r.secondResult.added.sort(), ['mods/emberbloom-1.0.jar', 'mods/embercore-1.1.jar', 'resourcepacks/ember-ui.zip']);
+  assert.equal(r.loader.version, '0.17.6');
+  const idx = index(s);
+  assert.equal(layerOf(idx.files['mods/bettercaves-3.0.jar']), 'pack');
+  assert.equal(layerOf(idx.files['mods/embercore-1.1.jar']), 'pack2');
+  assert.equal(idx.files['mods/oldtweaks-2.2.jar'], undefined);
+  assert.equal(fs.readFileSync(path.join(s.gd, 'config', 'lantern.toml'), 'utf8'), 'difficulty = "hard"\nlanterns = 12', 'the main pack\'s config, never the second pack\'s');
+  assert.equal(fs.readFileSync(path.join(s.gd, 'config', 'ember.toml'), 'utf8'), 'embers = 5');
+  assert.deepEqual(fs.readFileSync(path.join(s.gd, 'mods', 'mine.jar')), mine);
+  assert.ok(steps.every(([p], i) => i === 0 || p >= steps[i - 1][0]), 'progress only goes forward');
+  assert.ok(steps.some(([, m]) => /^Lantern Pack: /.test(m || '')) && steps.some(([, m]) => /^Ember Pack: /.test(m || '')), 'progress says which pack');
+  const hist = await s.packs.history(s.id);
+  assert.equal(hist.length, hist0 + 1, 'one backup for both');
+  assert.deepEqual([hist[0].layer, hist[0].action, hist[0].from, hist[0].to, hist[0].packName2, hist[0].from2, hist[0].to2, hist[0].canUndo], ['both', 'update-both', '4.1.9', '4.2.0', 'Ember Pack', '1.0', '1.1', true]);
+  assert.equal(await s.second.checkUpdate(s.id), null);
+  assert.equal(await s.packs.checkUpdate(s.id), null);
+  await s.packs.undo(s.id, hist[0].stamp);
+  const back = await s.instances.get(s.id);
+  assert.deepEqual([back.pack.versionId, back.pack2.versionId, back.loader.version], ['lan419', 'emb10', '0.17.5']);
+  assert.deepEqual(hashes(s.gd), before, 'every file is back as it was');
+  const rec = (f) => JSON.parse(fs.readFileSync(path.join(s.instances.instDir(s.id), f), 'utf8')).versionId;
+  assert.deepEqual([rec('pack-record.json'), rec('pack-record-2.json')], ['lan419', 'emb10'], 'both records come back');
+});
+
+test('update both is blocked when either version moves Minecraft or the loader type; the other pack can still go alone', async () => {
+  const s = await withMissing();
+  const before = hashes(s.gd);
+  const hist0 = (await s.packs.history(s.id)).length;
+  const a = await s.second.bothPreview(s.id, 'lan50', 'emb11');
+  assert.match(a.blocked.main, /^Lantern Pack 5\.0 moves to Minecraft 26\.2 with fabric, but this instance is on Minecraft 26\.1\.2 with fabric, and Ember Pack has to stay on those\.$/);
+  assert.equal(a.blocked.second, null);
+  assert.deepEqual(a.alone, { main: null, second: 'emb11' }, 'Ember Pack 1.1 can still go alone; Lantern 5.0 can\'t (Ember Pack is on 26.1.2)');
+  const b = await s.second.bothPreview(s.id, 'lan420', 'emb20');
+  assert.equal(b.blocked.main, null);
+  assert.match(b.blocked.second, /Ember Pack 2\.0 is for Minecraft 26\.2/);
+  assert.deepEqual(b.alone, { main: 'lan420', second: null });
+  await assert.rejects(s.second.bothApply(s.id, 'lan50', 'emb11'), /moves to Minecraft 26\.2.*Nothing was changed\.$/);
+  await assert.rejects(s.second.bothApply(s.id, 'lan420', 'emb20'), /is for Minecraft 26\.2.*Nothing was changed\.$/);
+  assert.equal((await s.packs.history(s.id)).length, hist0, 'no backup');
+  assert.deepEqual(hashes(s.gd), before);
+  const inst = await s.instances.get(s.id);
+  assert.deepEqual([inst.pack.versionId, inst.pack2.versionId], ['lan419', 'emb10']);
+  await assert.rejects(s.second.bothPreview(s.id, 'lan419', 'emb11'), /is the version you have/);
+});
+
+test('update both: if the second part fails, the backup puts both packs back and no half update is left', async () => {
+  const s = await withMissing();
+  const before = hashes(s.gd);
+  const hist0 = (await s.packs.history(s.id)).length;
+  s.second.applyVersion = async () => { throw new Error('Ember went missing. Nothing was changed.'); };
+  await assert.rejects(s.second.bothApply(s.id, 'lan420', 'emb11'), (e) => e.message === 'Ember went missing. Both packs were put back as they were.');
+  const inst = await s.instances.get(s.id);
+  assert.deepEqual([inst.pack.versionId, inst.pack2.versionId, inst.loader.version], ['lan419', 'emb10', '0.17.5'], 'the main pack\'s part was taken back too');
+  assert.deepEqual(hashes(s.gd), before);
+  assert.equal((await s.packs.history(s.id)).length, hist0, 'the backup was used up');
+});
+
+test('update both: a second-pack file the main pack\'s new version ships goes (the main pack wins), and the plan knows it', async () => {
+  const s = await converted();
+  const entries = { 'mods/a.jar': { fromPack2: true, source: 'modrinth', projectId: 'AAA', sha1: '1' }, 'mods/b.jar': { fromPack2: true, sha1: '2', title: 'Bee' }, 'mods/lan.jar': { fromPack: true, sha1: '3' }, 'mods/mine.jar': { sha1: '4' } };
+  const mainNext = { files: [{ rel: 'mods/a-2.jar', type: 'mod', source: 'modrinth', projectId: 'AAA', sha1: '9' }], config: [] };
+  const r = s.second.projected(entries, mainNext);
+  assert.deepEqual(Object.keys(r.entries).sort(), ['mods/b.jar', 'mods/mine.jar'], 'the main layer is the new version\'s, and a.jar is taken by it');
+  assert.deepEqual(r.mainTakes, ['a']);
+  assert.deepEqual(s.second.projected(entries, null), { entries, mainTakes: [] });
+});
+
+test('renderer and wiring: "Update both" in the hero, Settings and Home, one combined review; the main pack row shows its status', () => {
+  const r = (f) => fs.readFileSync(path.join(ROOT, 'src', 'renderer', f), 'utf8');
+  const pack = r('pack.js');
+  assert.match(pack, /call\('pack2:bothPreview', inst\.id, targets\.main\.id, targets\.second\.id\)/);
+  assert.match(pack, /callPack\('pack2:bothApply', inst\.id, targets\.main\.id, targets\.second\.id, \{/);
+  assert.match(pack, /goBtn\.disabled = running \|\| blocked\.length > 0/);
+  assert.match(pack, /packReviewBody\(inst, p\.main, \{ combined: true \}\)/);
+  assert.match(pack, /packReviewBody\(inst, p\.second, \{ two: true, combined: true \}\)/);
+  assert.match(pack, /u2 \? h\('button'[^\n]*bothReviewDialog\(inst, bothTargets\(u, u2\)\)/, 'hero');
+  assert.match(pack, /Promise\.all\(\[mainCheck, second\.check\]\)/, 'Settings');
+  assert.match(pack, /const mainCheck = call\('pack:checkUpdate', inst\.id\);\n  mainCheck\.then\(\(u\) => \{\n    if \(!u\) \{ status\.className = 'ps2-ok'; status\.textContent = ' · Up to date'; return; \}/, 'the main pack row says "Up to date"');
+  assert.match(pack, /Undo both updates/);
+  const home = r('home.js');
+  assert.match(home, /reviewBoth: u\.both/);
+  assert.match(home, /'Update both'/);
+  assert.match(r('styles.css'), /\.pack-settings \.ps2-ok \{/, 'the status colours work outside the second pack\'s block too');
+  const main = fs.readFileSync(path.join(ROOT, 'src', 'main', 'main.js'), 'utf8');
+  for (const ch of ['pack2:bothPreview', 'pack2:bothApply']) assert.ok(main.includes(`handle('${ch}'`), ch);
+});

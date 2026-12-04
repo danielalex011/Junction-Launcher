@@ -752,7 +752,9 @@ class PackLink {
     const out = [];
     for (const name of (await fsp.readdir(this.backupsDir(instId)).catch(() => [])).sort().reverse()) {
       const rec = await readJson(path.join(this.backupsDir(instId), name, 'pack-backup.json'), null);
-      if (rec) out.push({ stamp: rec.stamp, date: rec.date, action: rec.action, layer: rec.layer || 'pack', packName: rec.packName || null, from: tidyVersion(rec.from), to: tidyVersion(rec.to), canUndo: !out.length });
+      if (!rec) continue;
+      const both = rec.layer === 'both' ? { packName2: rec.packName2 || null, from2: tidyVersion(rec.from2), to2: tidyVersion(rec.to2) } : {};
+      out.push({ stamp: rec.stamp, date: rec.date, action: rec.action, layer: rec.layer || 'pack', packName: rec.packName || null, from: tidyVersion(rec.from), to: tidyVersion(rec.to), ...both, canUndo: !out.length });
     }
     return out;
   }
@@ -810,7 +812,7 @@ class PackLink {
    *     ones as keepCovered and stay (they come back in `keptDuplicates`).
    * Returns the install result plus { backup, removedCovered: [title], keptDuplicates: [title], keptOff }.
    */
-  async applyVersion(instId, versionId, { action = 'update', exact, keepAdditions = true, keepDisabled = true, removeCovered = [], keepCovered = [], report = () => {} } = {}) {
+  async applyVersion(instId, versionId, { action = 'update', exact, keepAdditions = true, keepDisabled = true, removeCovered = [], keepCovered = [], backup: made = null, report = () => {} } = {}) {
     const inst = await this.instances.get(instId);
     if (!isLinkedPack(inst)) throw new Error('This instance is not linked to a modpack.');
     // Both archives first: if the new one can only be downloaded by the user, nothing is backed up or removed yet.
@@ -839,8 +841,9 @@ class PackLink {
     const keepFiles = new Set([...shipped].filter(([rel, sha1]) => !contentType(rel) && before?.get(rel) === sha1).map(([rel]) => rel));
     // Labels next, so "the pack's files" and "your additions" are right before anything is replaced.
     if (await this.needsLabels(instId)) { report(0.005, 'Sorting pack content from your additions'); await this.labelIfPossible(instId); } else await this.label(instId).catch(() => {});
-    report(0.01, 'Backing up');
-    const backup = await this.backup(instId, { action, layer: 'pack', packName: inst.pack.name, from: inst.pack.versionName, to: null, versionId: inst.pack.versionId }, { overrides: [...shipped.keys()] });
+    // `made`: "Update both" made one backup for both packs already.
+    report(0.01, made ? 'Updating' : 'Backing up');
+    const backup = made || await this.backup(instId, { action, layer: 'pack', packName: inst.pack.name, from: inst.pack.versionName, to: null, versionId: inst.pack.versionId }, { overrides: [...shipped.keys()] });
     const entries = await this.freshEntries(instId);
     const off = new Set();
     for (const t of Object.keys(TYPE_DIR)) {
@@ -896,9 +899,11 @@ class PackLink {
       }
     }
     const now = await this.instances.get(instId);
-    const recFile = path.join(this.backupsDir(instId), backup, 'pack-backup.json');
-    const rec = await readJson(recFile, {});
-    await writeJson(recFile, { ...rec, to: now.pack?.versionName });
+    if (!made) {
+      const recFile = path.join(this.backupsDir(instId), backup, 'pack-backup.json');
+      const rec = await readJson(recFile, {});
+      await writeJson(recFile, { ...rec, to: now.pack?.versionName });
+    }
     report(1, 'Done');
     return { ...r, backup, removedCovered, keptDuplicates, keptOff, secondCovered };
   }

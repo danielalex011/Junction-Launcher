@@ -735,6 +735,45 @@ function registerIpc() {
     secondpack.checkUpdate(id).then((u) => home.recordPack2(id, u, now.pack2?.projectId)).catch(() => {});
     return { ...r, usedDownload: zip.used, blockedSession: startBlockedSession(id, r.blocked) };
   });
+  // "Update both" (v0.2.9): one combined review, then one task with one backup (one Undo for both packs).
+  const bothZips = async (inst, mainVersionId, secondVersionId) => {
+    const a = await manualPack(packRef(inst, String(mainVersionId)));
+    if (a.ask) return { ask: a.ask };
+    const b = await manualPack(pack2Ref(inst, String(secondVersionId)));
+    if (b.ask) return { ask: b.ask };
+    await manualPack(packRef(inst)).catch(() => {}); // the installed versions' zips too, if they are in Downloads: exact comparisons
+    await manualPack(pack2Ref(inst)).catch(() => {});
+    return { files: [a.file, b.file].filter(Boolean), used: [a.used, b.used].filter(Boolean) };
+  };
+  handle('pack2:bothPreview', async (id, mainVersionId, secondVersionId) => {
+    const inst = await instances.get(id);
+    const zips = await bothZips(inst, mainVersionId, secondVersionId);
+    if (zips.ask) return zips.ask;
+    const p = await ctx.tasks.run(`Comparing ${inst.pack?.name || 'pack'} and ${inst.pack2?.name || 'second pack'} versions`, () => secondpack.bothPreview(id, String(mainVersionId), String(secondVersionId)), { instanceId: id, kind: 'other', icon: 'pack' });
+    return { ...p, usedFiles: zips.files };
+  });
+  handle('pack2:bothApply', async (id, mainVersionId, secondVersionId, opts = {}) => {
+    if (running.has(id)) throw new Error('Close the game before changing its modpacks.');
+    const inst = await instances.get(id);
+    const zips = await bothZips(inst, mainVersionId, secondVersionId);
+    if (zips.ask) return zips.ask;
+    const p = inst.pack;
+    if (!(await roomForPack(() => (['modrinth', 'curseforge'].includes(p?.source) ? modpacks.estimateFromSource({ source: p.source, projectId: p.projectId, versionId: String(mainVersionId) }) : null)))) return { cancelled: true };
+    const bool = (v) => (typeof v === 'boolean' ? v : undefined);
+    const expect = opts.expect && typeof opts.expect === 'object' ? { add: Number(opts.expect.add), remove: Number(opts.expect.remove) } : null;
+    const strs = (a) => (Array.isArray(a) ? a.map(String) : []);
+    const r = await ctx.tasks.run(`Updating both packs in ${inst.name}`, (t) => secondpack.bothApply(id, String(mainVersionId), String(secondVersionId), {
+      exactMain: bool(opts.exactMain), exactSecond: bool(opts.exactSecond), expect, removeCovered: strs(opts.removeCovered), keepCovered: strs(opts.keepCovered), report: t.update,
+    }), { instanceId: id, kind: 'update', icon: 'pack', heavy: true });
+    packInfoCache.clear();
+    // One after the other: both write Home's cache.
+    (async () => {
+      await packlink.checkUpdate(id).then((u) => home.recordPack(id, u)).catch(() => {});
+      const now = await instances.get(id);
+      await home.recordPack2(id, await secondpack.checkUpdate(id), now.pack2?.projectId);
+    })().catch(() => {});
+    return { ...r, usedDownload: zips.used.join(', ') || null, blockedSession: startBlockedSession(id, r.blocked) };
+  });
   handle('pack2:unlink', async (id) => {
     if (running.has(id)) throw new Error('Close the game first.');
     home.recordPack2(id, null).catch(() => {});

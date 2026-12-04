@@ -144,6 +144,7 @@ async function addMissingDialog(inst, onDone) {
 /**
  * Settings → Modpack: the second pack with its own picture, version, update check and Change version (only its own files change),
  * which loader build is used and why, Add missing files and Unlink. Its full name is said once; the rest of the block uses the short one.
+ * Returns { el, check } (check: its update check, for "Update both" next to the main pack).
  */
 function secondPackSettings(inst) {
   const p2 = inst.pack2;
@@ -155,7 +156,8 @@ function secondPackSettings(inst) {
   const status = h('span', { class: 'faint' }, ' · Checking for updates…');
   const pic = h('span', { class: 'ps2-pic' }, avatar({ icon: p2.icon || null, title: p2.name }, 'sm'));
   call('pack2:icon', inst.id).then((url) => { if (url && url !== p2.icon) pic.replaceChildren(avatar({ icon: url, title: p2.name }, 'sm')); }).catch(() => {});
-  call('pack2:checkUpdate', inst.id).then((u) => {
+  const check = call('pack2:checkUpdate', inst.id);
+  check.then((u) => {
     if (!u) { status.className = 'ps2-ok'; status.textContent = ' · Up to date'; return; }
     status.className = 'ps2-new';
     status.replaceChildren(' · ', h('button', { class: 'linkish', type: 'button', title: `Review ${short} ${u.versionName}`, onclick: () => packReviewDialog(inst, { id: u.versionId, versionNumber: u.versionName }, 'pack2') }, `${u.versionName} available`));
@@ -174,7 +176,7 @@ function secondPackSettings(inst) {
       missingBtn.replaceChildren(icon('download'), `Add missing files (${s.missingFiles || s.missingConfigs})…`);
     }
   }).catch(() => { loaderLine.textContent = ''; });
-  return h('div', { class: 'ps-second' },
+  const el = h('div', { class: 'ps-second' },
     h('div', { class: 'ps-installed' },
       pic,
       h('div', { class: 'grow', style: { minWidth: 0 } },
@@ -184,6 +186,7 @@ function secondPackSettings(inst) {
         loaderLine),
       h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' } }, missingBtn, changeBtn)),
     psAction(`Unlink ${short}`, `Its files stay and become “Added by you”. ${mainShort} stays linked.`, h('button', { class: 'btn danger', type: 'button', onclick: () => unlinkSecondDialog(inst) }, icon('x'), 'Unlink…')));
+  return { el, check: check.catch(() => null) };
 }
 
 /** A sentence from the core names packs in full: after the first full mention on screen, the short names read better. */

@@ -9,22 +9,29 @@
 //   - summary: what the Settings tab and the Content list show (layer size, missing files, which loader build is used and why).
 //   - checkUpdate / versionList / updatePreview / applyVersion: the second pack's own version changes (v0.2.8). They only touch the
 //     files the second pack owns, never move the instance to another Minecraft version or loader type, and make one backup (Undo).
+//   - bothPreview / bothApply: "Update both" (v0.2.9). One review (the main pack first, then the second pack worked out against the
+//     main pack's new files), one task, one backup, so one Undo puts both back.
 //   - unlink: the second pack's files become your additions again.
 const fsp = require('fs').promises;
 const path = require('path');
 const AdmZip = require('adm-zip');
 const { isLinkedPack, hasSecondPack, layerOf, TYPE_DIR } = require('../instances');
 const { contentType } = require('./modpacks');
-const { pickLoader, packFileOf, fileKey, fileStem, prettyName, comparePacks } = require('./packlink');
+const { pickLoader, packFileOf, fileKey, fileStem, prettyName, comparePacks, additionsCoveredBy } = require('./packlink');
 const { readModMetadata } = require('./metadata');
 const { safeJoin, ensureDir, exists, matchKey } = require('../util');
 const { describeError, isRetryable } = require('../http');
+const { CancelledError } = require('../taskcontext');
 const { CurseForge } = require('../sources/curseforge');
 
 const sha = (s) => String(s || '').toLowerCase();
 const sameRef = (a, b) => a && b && a.source === b.source && String(a.projectId) === String(b.projectId);
 const titleOf = (e, rel) => e?.title || e?.meta?.name || prettyName(rel);
 const webIcon = (u) => (typeof u === 'string' && /^https:\/\//i.test(u) ? u : null); // a pack's picture on Modrinth / CurseForge (never a local file)
+// A failed step's own sentence, without its "Nothing was changed." (the caller says what happened instead).
+const whyOf = (e) => (e && !e.status && e.message ? String(e.message) : describeError(e)).replace(/\s*Nothing was changed\.?/g, '').replace(/\.?\s*$/, '.');
+// The short name of a pack in progress lines, like the renderer's packShort(): "Name (1.21.1) [NeoForge]" becomes "Name".
+const packShortName = (n) => { const full = String(n || '').trim(); const cut = full.search(/\s[[(]/); const s = cut > 0 ? full.slice(0, cut).trim() : full; return s.length >= 3 ? s : full; };
 const sameLoader = (a, b) => (a?.type || 'vanilla') === (b?.type || 'vanilla') && String(a?.version || '') === String(b?.version || '');
 
 class SecondPack {
@@ -483,13 +490,15 @@ class SecondPack {
   }
 
   /** The review for moving the second pack to `versionId`. Writes nothing to the instance. Same shape as the main pack's review. */
-  async updatePreview(instId, versionId) {
+  async updatePreview(instId, versionId, { mainNext = null } = {}) {
     const inst = await this.instances.get(instId);
     if (!hasSecondPack(inst)) throw new Error('This instance has no second modpack.');
     const p2 = inst.pack2;
     if (String(versionId) === String(p2.versionId)) throw new Error(`${p2.name} ${p2.versionName || ''} is the version you have.`.replace(/ {2,}/g, ' '));
-    const [{ cur, missing }, next, mainRec] = await Promise.all([this.currentManifest(inst), this.packlink.manifestFor(p2, versionId), this.packlink.storedRecord(inst).catch(() => null)]);
-    const entries = await this.packlink.freshEntries(instId);
+    const [{ cur, missing }, next, mainNow] = await Promise.all([this.currentManifest(inst), this.packlink.manifestFor(p2, versionId), mainNext ? null : this.packlink.storedRecord(inst).catch(() => null)]);
+    // With "Update both" the main pack's new version is what the second pack is worked out against.
+    const mainRec = mainNext || mainNow;
+    const { entries, mainTakes } = this.projected(await this.packlink.freshEntries(instId), mainNext);
     const plan = this.updatePlan(entries, next, mainRec, cur);
     const layer = Object.entries(entries).filter(([rel, e]) => layerOf(e) === 'pack2' && contentType(rel));
     const from = cur || { files: layer.map(([rel, e]) => ({ rel, type: contentType(rel), sha1: e.sha1, source: e.source, projectId: e.projectId, versionId: e.versionId, title: e.title })), config: [] };
@@ -500,7 +509,7 @@ class SecondPack {
     for (const t of Object.keys(TYPE_DIR)) {
       for (const it of await this.instances.listContent(instId, t)) if (layerOf(it) === 'pack2' && !it.enabled) keptDisabled.push(it.title);
     }
-    const pick = pickLoader(await this.mainLoader(inst), next.loader, { mainName: inst.pack.name, secondName: p2.name });
+    const pick = pickLoader(mainNext ? mainNext.loader : await this.mainLoader(inst), next.loader, { mainName: inst.pack.name, secondName: p2.name });
     // A config file the installed version ships too that isn't here was never added (or you deleted it): it stays out.
     const config = await this.packlink.compareConfig(instId, cur ? this.ownConfig(cur, mainRec) : null, this.ownConfig(next, mainRec));
     return {
@@ -518,7 +527,7 @@ class SecondPack {
       plan: { add: plan.add.length, remove: plan.remove.length, keep: plan.keep.length },
       blockedFiles: plan.add.filter((f) => f.blocked).map((f) => f.title || prettyName(f.rel)),
       mainCovers: plan.mainCovers.sort(), yoursKept: plan.yoursKept,
-      keptDisabled,
+      keptDisabled, mainTakes,
       loader: sameLoader(pick.loader, inst.loader) ? null : { from: inst.loader, to: pick.loader, reason: pick.reason },
       // the main pack's review fields, empty here: the second pack never removes your files
       covered: [], keptAdditions: Object.entries(entries).filter(([rel, e]) => layerOf(e) === 'mine' && contentType(rel)).length, replacedChanged: [], second: null, relabelled: 0,
@@ -531,7 +540,7 @@ class SecondPack {
    * the way the main pack's are (yours kept where the pack didn't change them), and the newer loader build of the two packs is used.
    * Refused for another Minecraft version or loader type. `exact` is what the review showed; `expect` its { add, remove } counts.
    */
-  async applyVersion(instId, versionId, { exact, expect = null, report = () => {} } = {}) {
+  async applyVersion(instId, versionId, { exact, expect = null, backup: made = null, report = () => {} } = {}) {
     const inst = await this.instances.get(instId);
     if (!hasSecondPack(inst)) throw new Error('This instance has no second modpack.');
     const p2 = inst.pack2;
@@ -554,8 +563,8 @@ class SecondPack {
     const entryOf = new Map([...next.files, ...next.config].filter((x) => x.entry).map((x) => [x.rel, x.entry]));
     const zipOf = (rel) => { const e = entryOf.get(rel); return e ? zip.getEntry(e)?.getData() : null; };
 
-    report(0.03, 'Backing up');
-    const backup = await this.packlink.backup(instId, { action: 'update', layer: 'pack2', packName: p2.name, from: p2.versionName, to: next.version.versionNumber, versionId: p2.versionId }, { overrides: writeCfg });
+    report(0.03, made ? 'Updating' : 'Backing up');
+    const backup = made || await this.packlink.backup(instId, { action: 'update', layer: 'pack2', packName: p2.name, from: p2.versionName, to: next.version.versionNumber, versionId: p2.versionId }, { overrides: writeCfg });
     const gameDir = this.instances.gameDir(instId);
     // Its files you had turned off stay off in the new version.
     const off = new Set();
@@ -624,6 +633,109 @@ class SecondPack {
     return {
       backup, added: done.map((f) => f.rel), removed: plan.remove, kept: plan.keep.length, configs: writeCfg.length, keptOff,
       loader: loaderChanged ? pick.loader : null, warnings, failed: await this.modpacks.failedDownloads(instId), blocked: blockedOut,
+    };
+  }
+
+  // ---- "Update both" (v0.2.9) -----------------------------------------------------------------------
+
+  /**
+   * The instance's files as they will be once the main pack is on `mainNext`: without the main pack's layer (its new files are in
+   * `mainNext`) and without the second pack's files the main pack now ships too (`mainTakes`: the main pack's copy wins, so they go).
+   * Without `mainNext`, the files as they are.
+   */
+  projected(entries, mainNext) {
+    if (!mainNext) return { entries, mainTakes: [] };
+    const takes = new Set(additionsCoveredBy(entries, mainNext, new Set(), 'pack2'));
+    return {
+      entries: Object.fromEntries(Object.entries(entries).filter(([rel, e]) => layerOf(e) !== 'pack' && !takes.has(rel))),
+      mainTakes: [...takes].map((rel) => titleOf(entries[rel], rel)).sort(),
+    };
+  }
+
+  /** Why the main pack's version `m` can't be part of "Update both" (it moves the instance to another Minecraft version or loader type), or null. */
+  mainMoves(inst, m) {
+    if (m.mcVersion === inst.mcVersion && (m.loader?.type || 'vanilla') === (inst.loader?.type || 'vanilla')) return null;
+    const name = `${inst.pack.name} ${m.version?.versionNumber || ''}`.trim();
+    return `${name} moves to Minecraft ${m.mcVersion} with ${m.loader?.type || 'no loader'}, but this instance is on Minecraft ${inst.mcVersion} with ${inst.loader?.type || 'no loader'}, and ${inst.pack2.name} has to stay on those.`;
+  }
+
+  /**
+   * The combined review for "Update both": the main pack's own review (`main`, exactly what pack:preview shows), then the second pack's
+   * (`second`, worked out against the main pack's new files), what keeps them from going together (`blocked`: { main, second }, each
+   * a sentence or null) and the loader build the instance ends up on when that differs from now. Writes nothing to the instance
+   * (apart from the main pack's labels, like its own review).
+   */
+  async bothPreview(instId, mainVersionId, secondVersionId) {
+    const inst = await this.instances.get(instId);
+    if (!hasSecondPack(inst)) throw new Error('This instance has no second modpack.');
+    if (String(mainVersionId) === String(inst.pack.versionId)) throw new Error(`${inst.pack.name} ${inst.pack.versionName || ''} is the version you have.`.replace(/ {2,}/g, ' '));
+    const main = await this.packlink.preview(instId, mainVersionId);
+    const mainNext = await this.packlink.manifestFor(inst.pack, mainVersionId);
+    const second = await this.updatePreview(instId, secondVersionId, { mainNext });
+    const blocked = { main: this.mainMoves(inst, mainNext), second: second.blocked || null };
+    const pick = pickLoader(mainNext.loader, second.to.loader, { mainName: inst.pack.name, secondName: inst.pack2.name });
+    return {
+      both: true,
+      packs: { main: { name: inst.pack.name, versionName: inst.pack.versionName || null }, second: { name: inst.pack2.name, versionName: inst.pack2.versionName || null } },
+      main: { ...main, second: null }, second, blocked,
+      // the version each pack can still take on its own when they can't go together (null: it can't either)
+      alone: blocked.main || blocked.second ? { main: blocked.main ? null : String(main.to.versionId), second: blocked.second ? null : String(second.to.versionId) } : null,
+      loader: sameLoader(pick.loader, inst.loader) ? null : { from: inst.loader, to: pick.loader, reason: pick.reason },
+    };
+  }
+
+  /**
+   * "Update both": one backup, then the main pack moves to `mainVersionId` and the second pack to `secondVersionId`, as one task.
+   * Refused (nothing changed) when either version would move the instance to another Minecraft version or loader type, or when the
+   * second pack's { add, remove } counts (`expect`) are no longer what the review showed. If either step fails, or the task is
+   * cancelled, the backup is put back: both packs stay as they were. Undo (the newest backup) puts both back later.
+   */
+  async bothApply(instId, mainVersionId, secondVersionId, { exactMain, exactSecond, expect = null, removeCovered = [], keepCovered = [], report = () => {} } = {}) {
+    const inst = await this.instances.get(instId);
+    if (!hasSecondPack(inst)) throw new Error('This instance has no second modpack.');
+    const p2 = inst.pack2;
+    if (String(mainVersionId) === String(inst.pack.versionId) || String(secondVersionId) === String(p2.versionId)) throw new Error('One of the packs is already on that version. Nothing was changed. Open the review again.');
+    // Both new versions first: if one can only be downloaded by the user, or can't go here, nothing is backed up or changed yet.
+    report(0.005, `Reading ${inst.pack.name}`);
+    const mainNext = await this.packlink.manifestFor(inst.pack, mainVersionId);
+    report(0.01, `Reading ${p2.name}`);
+    const next2 = await this.packlink.manifestFor(p2, secondVersionId);
+    const blocked = this.mainMoves(inst, mainNext) || this.versionBlocked(inst, next2);
+    if (blocked) throw new Error(`${blocked} Nothing was changed.`);
+    if (expect) {
+      const { cur } = await this.currentManifest(inst);
+      const plan = this.updatePlan(this.projected(await this.packlink.freshEntries(instId), mainNext).entries, next2, mainNext, cur);
+      if (Number(expect.add) !== plan.add.length || Number(expect.remove) !== plan.remove.length) throw new Error('The files changed since the review. Nothing was changed. Open it again.');
+    }
+    report(0.015, 'Backing up');
+    const overrides = [...new Set([...mainNext.config, ...next2.config].map((c) => c.rel))];
+    const backup = await this.packlink.backup(instId, {
+      action: 'update-both', layer: 'both',
+      packName: inst.pack.name, from: inst.pack.versionName, to: mainNext.version?.versionNumber || null, versionId: inst.pack.versionId,
+      packName2: p2.name, from2: p2.versionName, to2: next2.version?.versionNumber || null, versionId2: p2.versionId,
+    }, { overrides });
+    let r1;
+    let r2;
+    try {
+      r1 = await this.packlink.applyVersion(instId, mainVersionId, { action: 'update', exact: exactMain, removeCovered, keepCovered, backup, report: (p, msg) => report(0.02 + 0.6 * (p ?? 0), msg && `${packShortName(inst.pack.name)}: ${msg}`) });
+      r2 = await this.applyVersion(instId, secondVersionId, { exact: exactSecond, backup, report: (p, msg) => report(0.62 + 0.37 * (p ?? 0), msg && `${packShortName(p2.name)}: ${msg}`) });
+    } catch (e) {
+      // Half an "Update both" is never left behind: the backup puts both packs back.
+      try { await this.packlink.undo(instId, backup); } catch (u) {
+        if (e instanceof CancelledError) throw e;
+        throw new Error(`${whyOf(e)} Putting the packs back failed too (${describeError(u)}): use Undo on the pack page.`);
+      }
+      if (e instanceof CancelledError) throw e;
+      throw new Error(`${whyOf(e)} Both packs were put back as they were.`);
+    }
+    report(1, 'Done');
+    return {
+      ...r1, backup,
+      warnings: [...(r1.warnings || []), ...(r2.warnings || [])],
+      blocked: [...(r1.blocked || []), ...(r2.blocked || [])],
+      failed: r2.failed,
+      secondResult: { added: r2.added, removed: r2.removed, kept: r2.kept, configs: r2.configs, keptOff: r2.keptOff },
+      loader: r2.loader || null,
     };
   }
 

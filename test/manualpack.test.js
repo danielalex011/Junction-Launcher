@@ -537,3 +537,41 @@ test('the Go back review says "Downgraded" and "downgraded", a real update keeps
   assert.doesNotMatch(ui, /group\('Updated'/);
   assert.match(ui, /Use "Undo update" if something breaks/, 'the Undo wording stays');
 });
+
+test('a pack update keeps the blocked files you already downloaded when the new version ships them byte for byte (v0.2.9)', async () => {
+  const api = fakeCurseForge();
+  const ctx = await makeCtx(api.routes, { cfKey: 'k' });
+  const instances = new Instances(ctx);
+  const sources = createSources(ctx);
+  const content = new ContentManager(ctx, instances, sources);
+  const modpacks = new Modpacks(ctx, instances, content, sources);
+  const packs = new PackLink(ctx, instances, content, modpacks, sources);
+  const downloads = tmpDir();
+  write(downloads, 'Pack-2.0.zip', api.zips[902]);
+  const need = await modpacks.missingArchive({ source: 'curseforge', projectId: 900, versionId: 902 });
+  await modpacks.acceptPackZip(need, path.join(downloads, 'Pack-2.0.zip'));
+  const first = await modpacks.installFromSource({ source: 'curseforge', projectId: 900, versionId: 902 });
+  const id = first.instance.id;
+  assert.deepEqual(first.blocked.map((b) => b.fileName), ['locked.jar'], 'a new install asks for it');
+  const jarsDir = tmpDir();
+  const mw = new BlockedWatcher(content, id, first.blocked, jarsDir);
+  write(jarsDir, 'locked.jar', api.jars[13]);
+  await mw.scan();
+  assert.ok(mw.completed);
+  await packs.label(id);
+  const gd = instances.gameDir(id);
+  // Reinstalling (the same path as an update) used to delete it and ask again.
+  const r = await packs.applyVersion(id, 902, { action: 'reinstall' });
+  assert.deepEqual(r.blocked, [], 'nothing to download by hand');
+  assert.deepEqual(fs.readFileSync(path.join(gd, 'mods', 'locked.jar')), api.jars[13]);
+  const e = (await instances.readIndex(id)).files['mods/locked.jar'];
+  assert.equal(e.fromPack, true);
+  assert.equal(String(e.projectId), '13');
+  assert.ok(!fs.existsSync(modpacks.keptDir(id)), 'nothing is left aside');
+  // A copy that isn't the pack's file is not put back: the pack's own file is asked for.
+  fs.writeFileSync(path.join(gd, 'mods', 'locked.jar'), fabricJar('locked', 'locked', '9.9.9'));
+  const r2 = await packs.applyVersion(id, 902, { action: 'reinstall' });
+  assert.deepEqual(r2.blocked.map((b) => b.fileName), ['locked.jar']);
+  assert.ok(!fs.existsSync(modpacks.keptDir(id)));
+  assert.ok(!api.asked.some((u) => /locked\.jar/.test(u)), 'a blocked file is never requested');
+});

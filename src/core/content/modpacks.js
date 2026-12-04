@@ -113,6 +113,53 @@ class Modpacks {
     this.sources = sources;
   }
 
+  /** Where prepareUpdate keeps the pack's blocked files while the new version installs (see keepBlocked). */
+  keptDir(instId) { return path.join(this.instances.instDir(instId), 'update-kept'); }
+
+  /**
+   * Before the old version's files go: keeps the pack's files that only the user can download (CurseForge files whose author
+   * blocks other apps; their index entry has no download address) aside, as hard links where the disk allows it. A new version
+   * that ships the same file byte for byte gets it back instead of asking the user to download it again (putBackBlocked).
+   */
+  async keepBlocked(instId, idx) {
+    const dir = this.keptDir(instId);
+    await fsp.rm(dir, { recursive: true, force: true });
+    let n = 0;
+    for (const [rel, e] of Object.entries(idx.files)) {
+      if (layerOf(e) !== 'pack' || e.fileUrl || e.source !== 'curseforge' || !contentType(rel)) continue;
+      const from = [this.instances.contentPath(instId, rel), this.instances.contentPath(instId, rel, false)];
+      const have = (await exists(from[0])) ? from[0] : (await exists(from[1])) ? from[1] : null;
+      if (!have) continue;
+      const to = path.join(dir, String(n++));
+      await ensureDir(dir);
+      try { await fsp.link(have, to); } catch { await fsp.copyFile(have, to); }
+    }
+  }
+
+  /** The blocked files of the new version that were kept by keepBlocked go back in place; returns the ones still needed from the user. */
+  async putBackBlocked(instId, blocked) {
+    const dir = this.keptDir(instId);
+    if (!(await exists(dir))) return blocked;
+    const bySha = new Map();
+    for (const name of await fsp.readdir(dir)) {
+      const p = path.join(dir, name);
+      bySha.set(await hashFile(p, 'sha1'), p);
+    }
+    const back = [];
+    for (const b of blocked) {
+      const p = b.sha1 && bySha.get(String(b.sha1).toLowerCase());
+      if (!p) continue;
+      await ensureDir(path.dirname(b.dest));
+      await fsp.rm(b.dest, { force: true });
+      await fsp.rename(p, b.dest);
+      bySha.delete(String(b.sha1).toLowerCase());
+      back.push(b);
+    }
+    if (back.length) await this.indexCurseForgeItems(instId, back);
+    await fsp.rm(dir, { recursive: true, force: true });
+    return blocked.filter((b) => !back.includes(b));
+  }
+
   /** Backs up config + removes files the old pack version installed. */
   async prepareUpdate(instId) {
     const gameDir = this.instances.gameDir(instId);
@@ -128,6 +175,7 @@ class Modpacks {
     const idx = await this.instances.readIndex(instId);
     // Only the main pack's own files: the second pack's layer and your additions stay.
     const packFiles = Object.entries(idx.files).filter(([, e]) => layerOf(e) === 'pack').map(([rel]) => rel);
+    await this.keepBlocked(instId, idx);
     await this.content.removeFiles(instId, packFiles);
   }
 
@@ -318,6 +366,7 @@ class Modpacks {
       name: name || index.name, mcVersion: deps.minecraft, loader: mrpackLoader(deps), icon,
       pack: pack || { source: 'file', name: index.name, versionName: index.versionId },
     });
+    await fsp.rm(this.keptDir(inst.id), { recursive: true, force: true }); // a Modrinth pack has no blocked files to put back
     const gameDir = this.instances.gameDir(inst.id);
     const warnings = [];
     const files = this.mrpackFiles(index, gameDir, warnings);
@@ -378,7 +427,9 @@ class Modpacks {
       pack: { ...(pack || { source: 'file', name: manifest.name, versionName: manifest.version }), ...(Number(manifest.recommendedRam) > 0 ? { recommendedRamMB: Math.round(Number(manifest.recommendedRam)) } : {}) },
     });
     const gameDir = this.instances.gameDir(inst.id);
-    const { jobs, blocked, warnings } = await this.resolveCurseForge(manifest, gameDir, report);
+    const { jobs, blocked: allBlocked, warnings } = await this.resolveCurseForge(manifest, gameDir, report);
+    // An update: the blocked files you already have from the old version stay, so only new ones need a manual download.
+    const blocked = instanceId ? await this.putBackBlocked(inst.id, allBlocked) : allBlocked;
     const errors = await this.downloadAll(jobs, (j) => this.ctx.http.download(j.url, j.dest, { sha1: j.sha1, size: j.size }),
       (done, total) => report(0.1 + 0.75 * (done / Math.max(1, total)), `Downloading mods ${done}/${total}`));
     report(0.88, 'Applying overrides');

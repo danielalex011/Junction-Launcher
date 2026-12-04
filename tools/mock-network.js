@@ -114,8 +114,11 @@ function slowResponse(k, signal) {
 const LANTERN_MODS = {
   '4.1.9': [['AANobbMI', 'sodium', 'Sodium', '0.6.0'], ['gvQqBUqZ', 'lithium', 'Lithium', '0.13.1'], ['YL57xq9U', 'iris', 'Iris Shaders', '1.8.0'], ['OLDTW', 'oldtweaks', 'Old Tweaks', '2.2'], ['ZOOMR', 'zoomify', 'Zoomify', '2.14']],
   '4.2.0': [['AANobbMI', 'sodium', 'Sodium', '0.6.1'], ['gvQqBUqZ', 'lithium', 'Lithium', '0.13.1'], ['YL57xq9U', 'iris', 'Iris Shaders', '1.8.0'], ['BCAVE', 'bettercaves', 'Better Caves', '3.0'], ['uCdwusMi', 'distanthorizons', 'Distant Horizons', '2.3.0'], ['ZOOMR', 'zoomify', 'Zoomify', '2.14']],
+  // 5.0 (beta) moves to Minecraft 26.2: with a second pack linked it can't be part of "Update both".
+  '5.0': [['AANobbMI', 'sodium', 'Sodium', '0.7.0'], ['BCAVE', 'bettercaves', 'Better Caves', '3.1']],
 };
-const LANTERN_VID = { '4.1.9': 'lan419', '4.2.0': 'lan420' };
+const LANTERN_VID = { '4.1.9': 'lan419', '4.2.0': 'lan420', '5.0': 'lan50' };
+const LANTERN_GAME = { '4.1.9': ['26.1.2', '0.17.3', 30, 'release'], '4.2.0': ['26.1.2', '0.17.3', 2, 'release'], '5.0': ['26.2', '0.18.0', 1, 'beta'] };
 // Zips with fixed timestamps, so the same file has the same hash in every process (seed-demo, the app, scripts).
 const FIXED_TIME = new Date(2026, 0, 1);
 const stable = (zipOrBuf) => { const z = Buffer.isBuffer(zipOrBuf) ? new AdmZip(zipOrBuf) : zipOrBuf; for (const e of z.getEntries()) e.header.time = FIXED_TIME; return z.toBuffer(); };
@@ -133,13 +136,13 @@ const lanterPack = (pv) => {
     lanFiles[url] = buf;
     return { path: `mods/${modId}-${ver}.jar`, hashes: { sha1: sha(buf, 'sha1'), sha512: sha(buf, 'sha512') }, downloads: [url], fileSize: buf.length, env: { client: 'required', server: modId === 'zoomify' ? 'unsupported' : 'required' } };
   });
-  zip.addFile('modrinth.index.json', Buffer.from(JSON.stringify({ formatVersion: 1, game: 'minecraft', versionId: pv, name: 'Lantern Pack', dependencies: { minecraft: '26.1.2', 'fabric-loader': '0.17.3' }, files })));
+  zip.addFile('modrinth.index.json', Buffer.from(JSON.stringify({ formatVersion: 1, game: 'minecraft', versionId: pv, name: 'Lantern Pack', dependencies: { minecraft: LANTERN_GAME[pv][0], 'fabric-loader': LANTERN_GAME[pv][1] }, files })));
   zip.addFile('overrides/mods/lantern-core-1.0.jar', stable(fabricJar('lanterncore', 'Lantern Core', '1.0', { authors: ['Lantern Team'] })));
-  zip.addFile('overrides/resourcepacks/lantern-ui.zip', Buffer.from(`lantern ui ${pv === '4.2.0' ? 'v2' : 'v1'}`));
+  zip.addFile('overrides/resourcepacks/lantern-ui.zip', Buffer.from(`lantern ui ${pv === '4.1.9' ? 'v1' : 'v2'}`));
   zip.addFile('overrides/datapacks/lantern-loot.zip', Buffer.from('lantern loot tables'));
-  zip.addFile('overrides/config/lantern.toml', Buffer.from(pv === '4.2.0' ? 'difficulty = "hard"\nlanterns = 12' : 'difficulty = "normal"\nlanterns = 8'));
+  zip.addFile('overrides/config/lantern.toml', Buffer.from(pv !== '4.1.9' ? 'difficulty = "hard"\nlanterns = 12' : 'difficulty = "normal"\nlanterns = 8'));
   zip.addFile('overrides/config/sodium-options.json', Buffer.from('{"quality":{"weather_quality":"FAST"}}'));
-  if (pv === '4.2.0') zip.addFile('overrides/config/bettercaves.toml', Buffer.from('caves = "big"'));
+  if (pv !== '4.1.9') zip.addFile('overrides/config/bettercaves.toml', Buffer.from('caves = "big"'));
   else zip.addFile('overrides/config/oldtweaks.json', Buffer.from('{}'));
   lanPacks[pv] = stable(zip);
   return lanPacks[pv];
@@ -148,8 +151,8 @@ const lanVersion = (pv) => {
   const buf = lanterPack(pv);
   const vid = LANTERN_VID[pv];
   return {
-    id: vid, project_id: 'LANTERN', name: `Lantern Pack ${pv}`, version_number: pv, game_versions: ['26.1.2'], loaders: ['fabric'], version_type: 'release', date_published: daysAgo(pv === '4.2.0' ? 2 : 30), dependencies: [],
-    changelog: pv === '4.2.0'
+    id: vid, project_id: 'LANTERN', name: `Lantern Pack ${pv}`, version_number: pv, game_versions: [LANTERN_GAME[pv][0]], loaders: ['fabric'], version_type: LANTERN_GAME[pv][3], date_published: daysAgo(LANTERN_GAME[pv][2]), dependencies: [],
+    changelog: pv === '5.0' ? '## 5.0 (beta)\n- Moves to Minecraft 26.2' : pv === '4.2.0'
       ? '## 4.2.0\n- **Added** Better Caves and Distant Horizons\n- Updated Sodium to 0.6.1\n- Removed Old Tweaks (merged into Lantern Core)\n- Harder default difficulty, more lanterns'
       : '## 4.1.9\n- Fixed a crash when opening the lantern menu\n- Tuned Sodium defaults',
     files: [{ url: `https://cdn.modrinth.com/data/LANTERN/versions/${vid}/lantern-${pv}.mrpack`, filename: `lantern-${pv}.mrpack`, hashes: { sha1: sha(buf, 'sha1'), sha512: sha(buf, 'sha512') }, size: buf.length, primary: true }],
@@ -229,9 +232,9 @@ module.exports = async (url, opts = {}) => {
   if (skinRes) return skinRes;
   // Lantern Pack
   if (url === 'https://api.modrinth.com/v2/project/LANTERN') return json(lanProject);
-  if (url.startsWith('https://api.modrinth.com/v2/project/LANTERN/version')) return json([lanVersion('4.2.0'), lanVersion('4.1.9')]);
-  if (url === 'https://api.modrinth.com/v2/version/lan419') return json(lanVersion('4.1.9'));
-  if (url === 'https://api.modrinth.com/v2/version/lan420') return json(lanVersion('4.2.0'));
+  if (url.startsWith('https://api.modrinth.com/v2/project/LANTERN/version')) return json([lanVersion('5.0'), lanVersion('4.2.0'), lanVersion('4.1.9')]);
+  const lanV = Object.entries(LANTERN_VID).find(([, vid]) => url === `https://api.modrinth.com/v2/version/${vid}`);
+  if (lanV) return json(lanVersion(lanV[0]));
   const lanArchive = url.match(/^https:\/\/cdn\.modrinth\.com\/data\/LANTERN\/versions\/(lan\d+)\/lantern-([\d.]+)\.mrpack$/);
   if (lanArchive) return new Response(lanterPack(lanArchive[2]));
   if (url === 'https://cdn.modrinth.com/data/LANTERN/images/banner.png') return new Response(lanternBanner(), { headers: { 'content-type': 'image/png' } });
