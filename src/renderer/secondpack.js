@@ -11,6 +11,12 @@ function missingText({ files = 0, configs = 0 } = {}) {
   return [f, c].filter(Boolean).join(' and ');
 }
 
+/** "Immersive Melodies: your 0.8.5 stays, New World ships 0.8.6" (a mod you have yourself that a pack also ships). */
+function yourCopyLine(y, packName) {
+  const named = y.yours && y.yours !== y.title ? ` (you have ${y.yours})` : '';
+  return `${y.title}${named}${y.yourVersion ? `: your ${y.yourVersion} stays${y.packVersion && y.packVersion !== y.yourVersion ? `, ${packName} ships ${y.packVersion}` : ''}` : ''}`;
+}
+
 /**
  * The "Mods both packs ship" part of a review (rows from the core, see sharedPlan): whose copy of each mod is used and why.
  * The ones whose copy in use changes come first; the section is open when there are any.
@@ -20,14 +26,15 @@ function sharedGroup(inst, rows) {
   const names = { pack: packShort(inst.pack.name), pack2: packShort(inst.pack2.name) };
   const other = (r) => names[r.use === 'pack2' ? 'pack' : 'pack2'];
   const changing = rows.filter((r) => r.switches);
-  const fromSecond = rows.filter((r) => r.use === 'pack2' && r.state !== 'yours' && r.state !== 'changed').length;
+  const fromSecond = rows.filter((r) => r.use === 'pack2' && r.state !== 'changed').length;
   const line = (r) => {
-    if (r.state === 'yours') return { badge: 'Yours stays', cls: 'plain', text: `You added your own copy. ${names[r.use]}’s ${r.usedVersion} is the newer of the two packs’.` };
-    if (r.state === 'changed') return { badge: 'Your change stays', cls: 'warn', text: `You changed this file yourself. ${names[r.use]}’s ${r.usedVersion} is the newer of the two packs’.` };
-    return {
-      badge: `newer in ${names[r.use]}`, cls: r.use === 'pack2' ? 'second' : 'good',
-      text: `${names[r.use]}’s ${r.usedVersion} is used; ${other(r)} ships ${r.otherVersion}.${r.switches ? (r.blocked ? ' Only you can download it: the copy here stays until you do.' : ' Changes from the copy here now.') : ''}`,
-    };
+    const here = r.switches ? (r.blocked ? ' Only you can download it: the copy here stays until you do.' : ' Junction puts it in place of the copy here.')
+      : r.state === 'stays' ? ' Already this version here.' : '';
+    if (r.state === 'changed') {
+      return { badge: 'Your version stays', cls: 'warn', text: `The copy here${r.hereVersion ? ` (${r.hereVersion})` : ''} isn’t either pack’s file, so it stays. ${names[r.use]} ships ${r.usedVersion}, ${other(r)} ships ${r.otherVersion}.` };
+    }
+    if (r.chosen) return { badge: `${names[r.use]}’s copy: your pick`, cls: r.use === 'pack2' ? 'second' : 'good', text: `You picked ${names[r.use]}’s ${r.usedVersion} in the mod check, so it stays; ${other(r)} ships ${r.otherVersion}.${here}` };
+    return { badge: `newer in ${names[r.use]}`, cls: r.use === 'pack2' ? 'second' : 'good', text: `${names[r.use]}’s ${r.usedVersion} is used; ${other(r)} ships ${r.otherVersion}.${here}` };
   };
   const sorted = [...changing, ...rows.filter((r) => !r.switches)];
   return h('details', { class: 'rv-group rv-shared', open: changing.length > 0 },
@@ -144,7 +151,7 @@ async function addMissingDialog(inst, onDone) {
     title: `Add ${full}’s missing files`,
     wide: true,
     body: h('div', { class: 'pack2-review' },
-      nothing ? h('p', { style: { margin: 0 } }, `Nothing is missing: every file of ${name} ${p.pack2.versionName || ''} is here, or the main pack has the same or a newer version, or you have your own.`) : null,
+      nothing ? h('p', { style: { margin: 0 } }, `Nothing is missing: every file of ${name} ${p.pack2.versionName || ''} is here, or the main pack ships it, or you have your own copy.`) : null,
       h('div', { class: 'rv-keep' },
         p.add.length ? h('div', null, icon('download', 14), `${p.add.length} ${p.add.length === 1 ? 'file is' : 'files are'} added to the ${name} layer${p.bytes ? ` (about ${fmtBytes(p.bytes)})` : ''}.`) : null,
         p.newer ? h('div', null, icon('download', 14), `${p.newer} ${p.newer === 1 ? 'mod gets' : 'mods get'} the newer copy in place of the one here (listed under “Mods both packs ship”).`) : null,
@@ -152,7 +159,7 @@ async function addMissingDialog(inst, onDone) {
         p.configs.length ? h('div', null, icon('download', 14), `${p.configs.length} config ${p.configs.length === 1 ? 'file is' : 'files are'} added. Config files that are already here are never overwritten.`) : null,
         p.keptConfigs ? h('div', null, icon('check', 14), `${p.keptConfigs} config ${p.keptConfigs === 1 ? 'file stays' : 'files stay'} as ${p.keptConfigs === 1 ? 'it is' : 'they are'}.`) : null,
         p.mainConfigs ? h('div', null, icon('check', 14), `${p.mainConfigs} config ${p.mainConfigs === 1 ? 'file' : 'files'} ${mainName} also ships: the main pack’s version is used.`) : null,
-        p.mainCovers.length ? h('div', null, icon('check', 14), `${p.mainCovers.length} ${p.mainCovers.length === 1 ? 'mod' : 'mods'} ${mainName} has in the same or a newer version: its copy is used.`) : null,
+        p.mainCovers.length ? h('div', null, icon('check', 14), `${p.mainCovers.length} ${p.mainCovers.length === 1 ? 'mod' : 'mods'} ${mainName} ships too: its copy is used.`) : null,
         p.yoursKept.length ? h('div', null, icon('check', 14), `${p.yoursKept.length} ${p.yoursKept.length === 1 ? 'mod you have' : 'mods you have'} in another version: yours ${p.yoursKept.length === 1 ? 'stays' : 'stay'}.`) : null,
         p.loader ? h('div', null, icon('info', 14), `The loader changes from ${loaderText(p.loader.from)} to ${loaderText(p.loader.to)}: ${shortNames(p.loader.reason, [inst.pack.name, full])}`) : null,
         p.needsPackFile ? h('div', null, icon('info', 14), `${name}’s own pack file is read for its config and bundled files (downloaded into the cache if it isn’t there).`) : null,
@@ -162,7 +169,7 @@ async function addMissingDialog(inst, onDone) {
       group('Added', p.add.map((f) => `${f.title}${f.blocked ? ' (download from CurseForge)' : ''}`), p.add.length <= 12),
       group('Config files added', p.configs),
       group(`Not added: ${mainName} has it`, p.mainCovers),
-      group('Not added: you have another version', p.yoursKept.map((y) => `${y.title} (you have ${y.yours})`))),
+      group('Not added: you have your own copy', p.yoursKept.map((y) => yourCopyLine(y, name)))),
     actions: nothing ? [{ label: 'Close', class: 'primary' }] : [
       { label: 'Cancel', class: 'ghost' },
       { label: `Add ${total} ${total === 1 ? 'file' : 'files'}`, class: 'primary', icon: 'download', onClick: async () => {

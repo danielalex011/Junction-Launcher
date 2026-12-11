@@ -379,10 +379,18 @@ function packReviewBody(inst, p, { two = false, combined = false, running = fals
     ...p.config.changed.map((r) => ['Changed', 'warn', r]),
     ...p.config.added.map((r) => ['New', 'good', r]),
     ...p.config.restored.map((r) => ['Put back', 'good', r]),
-    ...p.config.kept.map((r) => ['Yours is kept', 'good', r]),
     ...p.config.removed.map((r) => ['No longer shipped (kept)', 'plain', r]),
   ];
   const files = (n) => (n === 1 ? '1 config file' : `${n} config files`);
+  // Your own config files that stay: one line with the count, the list behind "Show list".
+  const keptList = h('div', { class: 'rv-cfg', hidden: true }, p.config.kept.map((r) => h('div', null, h('code', null, r))));
+  const keptRow = p.config.kept.length ? h('div', { class: 'rv-cfg-kept' },
+    h('div', null, h('span', { class: 'badge plain good' }, 'Yours is kept'), ` ${files(p.config.kept.length)}`,
+      h('button', { class: 'btn ghost sm', type: 'button', onclick: (e) => { keptList.hidden = !keptList.hidden; e.currentTarget.textContent = keptList.hidden ? 'Show list' : 'Hide list'; } }, 'Show list')),
+    keptList) : null;
+  // A newer loader build is the one change outside the pack's own files: said near the top, not as a footnote.
+  const loaderMove = two && p.loader ? `${LOADER[p.loader.from?.type] || p.loader.from?.type} ${p.loader.from?.version || ''} → ${p.loader.to?.version || ''}`.replace(/ {2,}/g, ' ') : null;
+  const andLoader = loaderMove ? ' and the loader version' : '';
   const old = p.from.versionName || 'installed';
   const one = mine.length === 1;
   const listed = one ? 'It is listed first under Config files. Undo update brings it back.' : 'They are listed first under Config files. Undo update brings them back.';
@@ -398,11 +406,13 @@ function packReviewBody(inst, p, { two = false, combined = false, running = fals
     p.missing?.pageUrl ? h('button', { class: 'btn ghost sm', type: 'button', onclick: () => call('shell:open', p.missing.pageUrl) }, icon('external', 13), 'Open on CurseForge') : null);
   // The second pack never changes Minecraft or the loader type (p.blocked says why); its loader build is a line of its own.
   const gameChange = !two && (p.to.mcVersion !== p.from.mcVersion || p.to.loader?.type !== p.from.loader?.type || p.to.loader?.version !== p.from.loader?.version);
-  const mainHas = (n) => `${n} ${n === 1 ? 'file' : 'files'} ${mainShort} also ships in the same or a newer version: ${mainShort}'s copy is used`;
+  const mainHas = (n) => `${n} ${n === 1 ? 'file' : 'files'} ${mainShort} also ships: ${mainShort}'s copy is used`;
   const nodes = [
     h('div', { class: 'rv-head' },
       h('span', { class: 'vpill' }, p.from.versionName || '?'), icon('arrowLeft', 14), h('span', { class: `vpill ${older ? '' : 'new'}` }, p.to.versionName), releaseBadge(p.to.releaseType),
-      h('span', { class: 'muted small' }, `${p.updated.length} ${words.movedCount} · ${p.added.length} added · ${p.removed.length} removed · ${p.unchanged} unchanged`)),
+      h('span', { class: 'muted small' }, `${p.updated.length} ${words.movedCount} · ${p.added.length} added · ${p.removed.length} removed · ${p.unchanged} unchanged${p.skipped ? ` · ${p.skipped} not used (your copy or ${mainShort}'s stays)` : ''}`)),
+    loaderMove && !combined ? h('div', { class: 'notice info rv-loader', style: { margin: 0 } }, icon('info'),
+      h('span', null, h('b', null, `The loader changes: ${loaderMove}.`), ` ${shortNames(p.loader.reason, [inst.pack.name, P.name])}`)) : null,
     p.blocked && !combined ? h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'), shortNames(p.blocked, [inst.pack.name, P.name])) : null,
     gameChange ? h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'),
       `This version moves to Minecraft ${p.to.mcVersion} with ${LOADER[p.to.loader?.type] || p.to.loader?.type} ${p.to.loader?.version || ''} (you have ${p.from.mcVersion}, ${loaderLabel(inst)}). Make a copy of your worlds first. ${words.gameChange}`) : null,
@@ -417,16 +427,16 @@ function packReviewBody(inst, p, { two = false, combined = false, running = fals
       h('summary', null, h('span', { class: 'rv-dot cfg' }), `Not added: ${mainShort} has it`, h('span', { class: 'count' }, String(p.mainCovers.length))),
       h('div', { class: 'rv-cfg' }, p.mainCovers.map((t) => h('div', null, t)))) : null,
     two && p.yoursKept?.length ? h('details', { class: 'rv-group' },
-      h('summary', null, h('span', { class: 'rv-dot cfg' }), 'Not added: you have it yourself', h('span', { class: 'count' }, String(p.yoursKept.length))),
-      h('div', { class: 'rv-cfg' }, p.yoursKept.map((y) => h('div', null, `${y.title} (you have ${y.yours})`)))) : null,
-    cfg.length || p.config.same ? h('details', { class: 'rv-group', open: mine.length > 0 },
-      h('summary', null, h('span', { class: 'rv-dot cfg' }), 'Config files', h('span', { class: 'count' }, String(cfg.length)), p.config.same ? h('span', { class: 'muted small' }, `${p.config.same} unchanged`) : null),
-      h('div', { class: 'rv-cfg' }, cfg.map(([k, cls, r]) => h('div', null, h('span', { class: `badge plain ${cls}` }, k), h('code', null, r))))) : null,
+      h('summary', null, h('span', { class: 'rv-dot cfg' }), 'Not added: you have your own copy', h('span', { class: 'count' }, String(p.yoursKept.length))),
+      h('div', { class: 'rv-cfg' }, p.yoursKept.map((y) => h('div', null, yourCopyLine(y, `${short} ${p.to.versionName}`))))) : null,
+    cfg.length || keptRow || p.config.same ? h('details', { class: 'rv-group', open: mine.length > 0 },
+      h('summary', null, h('span', { class: 'rv-dot cfg' }), 'Config files', h('span', { class: 'count' }, String(cfg.length + p.config.kept.length)), p.config.same ? h('span', { class: 'muted small' }, `${p.config.same} unchanged`) : null),
+      h('div', { class: 'rv-cfg' }, cfg.map(([k, cls, r]) => h('div', null, h('span', { class: `badge plain ${cls}` }, k), h('code', null, r)))), keptRow) : null,
     h('div', { class: 'rv-keep' },
       inst.pack2 && !combined ? h('div', null, icon('info', 14), MODFIX_AFTER_NOTE) : null,
-      two && p.shared?.some((r) => r.switches) ? h('div', { class: 'rv-additions' }, icon('check', 14), `Apart from the mods both packs ship (listed above), only ${short}'s own files change.${p.keptAdditions ? ' The files you added yourself are not touched.' : ''}`)
+      two && p.shared?.some((r) => r.switches) ? h('div', { class: 'rv-additions' }, icon('check', 14), `Apart from the mods both packs ship (listed above), only ${short}'s own files${andLoader} change.${p.keptAdditions ? ' The files you added yourself are not touched.' : ''}`)
         : two && combined ? h('div', { class: 'rv-additions' }, icon('check', 14), `This part only changes ${short}'s own files.${p.keptAdditions ? ' The files you added yourself are not touched.' : ''}`)
-        : two ? h('div', { class: 'rv-additions' }, icon('check', 14), `Only ${short}'s own files change. ${mainShort}'s files${p.keptAdditions ? ' and the files you added yourself' : ''} are not touched.`)
+        : two ? h('div', { class: 'rv-additions' }, icon('check', 14), `Only ${short}'s own files${andLoader} change. ${mainShort}'s files${p.keptAdditions ? ' and the files you added yourself' : ''} are not touched.`)
         : h('div', { class: 'rv-additions' }, icon('check', 14), additionsLine(p.keptAdditions, p.covered.length)),
       two && p.blockedFiles?.length ? h('div', { class: 'warn' }, icon('alert', 14), `${p.blockedFiles.length} new ${p.blockedFiles.length === 1 ? 'file' : 'files'} can only be downloaded from CurseForge by you. Junction shows you which and watches your Downloads folder.`) : null,
       two && p.mainTakes?.length ? h('div', null, icon('info', 14), `${p.mainTakes.length === 1 ? `${p.mainTakes[0]} goes from ${short}'s layer` : `${p.mainTakes.length} of ${short}'s files go from its layer`}: the new ${mainShort} ships ${p.mainTakes.length === 1 ? 'it' : 'them'} too, in the same or a newer version${p.mainTakes.length > 1 ? ` (${p.mainTakes.slice(0, 4).join(', ')}${p.mainTakes.length > 4 ? '…' : ''})` : ''}.`) : null,
@@ -434,7 +444,6 @@ function packReviewBody(inst, p, { two = false, combined = false, running = fals
       two && p.mainConfigs ? h('div', null, icon('check', 14), `${p.mainConfigs} config ${p.mainConfigs === 1 ? 'file' : 'files'} ${mainShort} also ships: the main pack's version stays.`) : null,
       two && p.mainCovers?.length ? h('div', null, icon('check', 14), `${mainHas(p.mainCovers.length)}.`) : null,
       two && (p.notAdded?.length || p.notAddedConfigs) ? h('div', null, icon('info', 14), `${missingText({ files: p.notAdded?.length || 0, configs: p.notAddedConfigs || 0 })} of ${short} that ${(p.notAdded?.length || 0) + (p.notAddedConfigs || 0) === 1 ? "isn't" : "aren't"} here now ${(p.notAdded?.length || 0) + (p.notAddedConfigs || 0) === 1 ? 'stays' : 'stay'} out. "Add missing files" on the Settings tab adds them, with its own review.`) : null,
-      two && p.loader && !combined ? h('div', null, icon('info', 14), `The loader changes from ${LOADER[p.loader.from?.type] || p.loader.from?.type} ${p.loader.from?.version || ''} to ${LOADER[p.loader.to?.type] || p.loader.to?.type} ${p.loader.to?.version || ''}: ${shortNames(p.loader.reason, [inst.pack.name, P.name])}`) : null,
       p.config.kept.length ? h('div', { class: 'rv-configs-kept' }, icon('check', 14), p.config.kept.length === 1
         ? "1 config file that differs on this computer stays as it is: the pack didn't change it between these versions."
         : `${p.config.kept.length} config files that differ on this computer stay as they are: the pack didn't change them between these versions.`) : null,

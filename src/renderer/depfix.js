@@ -124,11 +124,23 @@ async function modFixDialog(inst, { afterChange = false } = {}) {
   let p;
   try { p = await call('deps:plan', inst.id); } catch (e) { toast(e.message, 'error'); return; }
   if (!p.problems.length && !p.risks.length && !p.choices.length) { toast(`${inst.name}’s mods fit together`, 'good'); return; }
-  const picked = new Map(); // choice id -> { off: rel }, { use: id } or { leave: true }; none: not decided (after a reset)
-  const suggestion = (c) => (c.uses.length ? { use: c.uses[0].id } : { leave: true }); // a version that fits, when there is one
-  for (const c of p.choices) picked.set(c.id, c.left ? { leave: true } : suggestion(c));
-  const changing = () => p.changes.length + p.manual.length > 0 || [...picked.values()].some((x) => x.off || x.use);
-  const leaving = () => p.choices.filter((c) => c.kind === 'code' && picked.get(c.id)?.leave).map((c) => c.id); // only warnings are remembered
+  // choice id -> { off: rel }, { use: id }, { leave: true } or, for a group, { separate: true }; none: not decided (after a reset)
+  const picked = new Map();
+  // A version that fits, when there is one; when there is none, turning the mod off (it can't work as it is). Mods that clash
+  // with each other have no such default: which one goes is yours to pick.
+  const suggestion = (c) => {
+    if (c.kind === 'group') return c.uses.length && c.best === 'swap' ? { use: c.uses[0].id } : { separate: true };
+    if (c.uses.length) return { use: c.uses[0].id };
+    if ((c.kind === 'unsolved' || c.kind === 'code') && c.options.length) return { off: c.options[0].rel };
+    return { leave: true };
+  };
+  for (const c of p.choices) picked.set(c.id, c.left ? (c.kind === 'group' ? { separate: true } : { leave: true }) : suggestion(c));
+  const groupOf = (c) => (c.group ? p.choices.find((g) => g.id === c.group) : null);
+  // A member of a group whose other-pack copy is picked doesn't count: that copy fixes it.
+  const active = (c) => !groupOf(c) || Boolean(picked.get(c.group)?.separate);
+  const values = () => p.choices.filter(active).map((c) => picked.get(c.id)).filter(Boolean);
+  const changing = () => p.changes.length + p.manual.length > 0 || values().some((x) => x.off || x.use);
+  const leaving = () => p.choices.filter((c) => c.kind === 'code' && active(c) && picked.get(c.id)?.leave).map((c) => c.id); // only warnings are remembered
   let btn = null;
   const sync = () => {
     if (!btn) return;
@@ -143,33 +155,52 @@ async function modFixDialog(inst, { afterChange = false } = {}) {
   const versionText = (c) => `${c.add ? `Adds ${c.to}` : `${c.from} → ${c.to}`} · from ${packShort(c.via)}${c.beta ? ` · ${c.beta}` : ''}${c.pack ? ` · replaces ${packShort(c.pack)}’s copy` : ''}`;
   const changes = p.changes.map((c) => row(c.title, versionText(c), c.why));
   const manual = p.manual.map((c) => row(c.title, `${c.to} · only you can download this one from ${packShort(c.via)}; Junction shows you where and watches your Downloads folder`, c.why));
-  const choice = (c, i) => {
-    const radio = (label, sub, value) => h('label', { class: 'ps-choice' },
-      h('input', { type: 'radio', name: `modfix-${i}`, checked: JSON.stringify(picked.get(c.id)) === JSON.stringify(value), onchange: () => { picked.set(c.id, value); sync(); } }),
-      h('div', null, h('div', { class: 'i-title' }, label), sub ? h('div', { class: 'muted small' }, sub) : null));
+  const radio = (c, label, sub, value, extra = null) => h('label', { class: 'ps-choice' },
+    h('input', { type: 'radio', name: `modfix-${c.id}`, checked: JSON.stringify(picked.get(c.id)) === JSON.stringify(value), onchange: () => { picked.set(c.id, value); drawPicks(); sync(); } }),
+    h('div', null, h('div', { class: 'i-title' }, label), sub ? h('div', { class: 'muted small' }, sub) : null, extra));
+  const choice = (c) => {
     let leave = 'The game won’t start while this is unsolved, so Junction keeps telling you before Play.';
     if (c.kind === 'code') leave = c.left ? 'You chose this before. Junction doesn’t ask about it before Play.' : 'The game may crash or get stuck while loading. Junction won’t ask about it before Play again unless these mods change.';
     return h('div', { class: 'modfix-choice' },
       c.texts.map((t) => h('div', { class: 'i-title' }, t)),
-      c.kind === 'unsolved' || (c.kind === 'code' && !c.uses.length) ? h('div', { class: 'muted small' }, 'Junction found no version that fits. You can turn the mod off.') : null,
-      c.uses.map((u) => radio(`Change ${u.title}`, versionText(u), { use: u.id })),
-      c.options.map((o) => radio(`Turn off ${o.title}`,
+      c.kind === 'unsolved' || (c.kind === 'code' && !c.uses.length) ? h('div', { class: 'muted small' }, 'Junction found no version that fits. Turning the mod off lets the rest work.') : null,
+      c.uses.map((u) => radio(c, `Change ${u.title}`, versionText(u), { use: u.id })),
+      c.options.map((o) => radio(c, `Turn off ${o.title}`,
         `${packShort(o.from)}${o.also.length ? ` · also turns off ${o.also.map((a) => a.title).join(', ')}, which need${o.also.length === 1 ? 's' : ''} it` : ''}`, { off: o.rel })),
-      radio('Leave it for now', leave, { leave: true }));
+      radio(c, 'Leave it for now', leave, { leave: true }));
   };
-  const group = (title, rows) => (rows.length ? h('div', null, h('b', null, title), h('div', { class: 'modfix-list' }, rows)) : null);
-  const picks = h('div', { hidden: !p.choices.length });
-  const drawPicks = () => picks.replaceChildren(group(p.choices.length === 1 ? 'Your pick' : 'Your picks', p.choices.map(choice)));
+  // Problems with one cause: the other pack's copy of that mod once at the top, then each problem on its own.
+  const groupBox = (g, members) => {
+    const n = members.length;
+    const swapped = Boolean(picked.get(g.id)?.use);
+    return h('div', { class: 'modfix-choice modfix-group' },
+      h('div', { class: 'i-title' }, `${n} ${n === 1 ? 'mod uses' : 'mods use'} something ${g.cause}${g.causeVersion ? ` ${g.causeVersion}` : ''} doesn’t have`),
+      g.uses.map((u) => radio(g, `Use ${packShort(u.via)}’s copy of ${u.title}`,
+        `${u.from} → ${u.to} · from ${packShort(u.via)} · fixes ${g.fixes} ${g.fixes === 1 ? 'problem' : 'problems'}`, { use: u.id },
+        g.breaks.length ? h('div', { class: 'warn small modfix-breaks' }, icon('alert', 13), `It would also break: ${g.breaks.slice(0, 3).join(' ')}${g.breaks.length > 3 ? ` And ${g.breaks.length - 3} more.` : ''}`)
+          : h('div', { class: 'faint small' }, 'Nothing else breaks with it.'))),
+      g.uses.length ? radio(g, 'Fix them one by one', g.separate ? `Versions that fit fix ${g.separate} of the ${g.keys.length} problems; you pick for each below.` : 'Junction found no version that fits for these; you pick for each below.', { separate: true }) : null,
+      swapped ? null : h('div', { class: 'modfix-members' }, members.map(choice)));
+  };
+  const picks = h('div');
+  // Choices you decided about before stay under "Remembered choices" until you reset them there.
+  const shownChoices = () => p.choices.filter((c) => !c.left && !c.group);
+  const drawPicks = () => {
+    const list = shownChoices().map((c) => (c.kind === 'group' ? groupBox(c, p.choices.filter((m) => m.group === c.id && !m.left)) : choice(c)));
+    picks.hidden = !list.length;
+    picks.replaceChildren(list.length ? h('div', null, h('b', null, list.length === 1 ? 'Your pick' : 'Your picks'), h('div', { class: 'modfix-list' }, list)) : null);
+  };
   drawPicks();
   const memory = rememberedChoices(inst, p.remembered, { onForgot: (keys) => {
     for (const c of p.choices) {
-      if (!c.left || !c.keys.some((k) => keys.includes(k))) continue;
+      if (!c.left || !c.keys?.some((k) => keys.includes(k))) continue;
       c.left = false;
-      if (c.uses.length) picked.set(c.id, suggestion(c)); else picked.delete(c.id); // or "Leave it for now" would remember it again
+      picked.set(c.id, suggestion(c));
     }
     drawPicks();
     sync();
   } });
+  const group = (title, rows) => (rows.length ? h('div', null, h('b', null, title), h('div', { class: 'modfix-list' }, rows)) : null);
   const wrong = [...p.problems, ...p.risks];
   const m = modal({
     title: `Fix ${inst.name}’s mods`,
@@ -193,8 +224,8 @@ async function modFixDialog(inst, { afterChange = false } = {}) {
           toast(`Junction won’t ask about ${left.length === 1 ? 'that warning' : `those ${left.length} warnings`} before Play until the mods change. “Check that the mods fit together” in the ⋯ menu shows ${left.length === 1 ? 'it' : 'them'}.${p.problems.length ? ' The game still won’t start until the rest is solved.' : ''}`, 'good', 9000);
           return;
         }
-        const values = [...picked.values()];
-        const r = await call('deps:apply', inst.id, p.token, values.map((x) => x.off).filter(Boolean), values.map((x) => x.use).filter(Boolean), leaving());
+        const v = values();
+        const r = await call('deps:apply', inst.id, p.token, v.map((x) => x.off).filter(Boolean), v.map((x) => x.use).filter(Boolean), leaving());
         modFixDone(inst, r);
       } },
     ],
@@ -212,12 +243,16 @@ function modFixDone(inst, r) {
     ...r.turnedOff.map((t) => `Turned off ${t}`),
   ];
   const waiting = Boolean(r.blockedSession);
+  const fresh = r.fresh || [];
+  const still = r.remaining.filter((t) => !fresh.includes(t));
   modal({
     title: r.remaining.length ? 'Changed, but not everything is solved' : 'Fixed',
     body: [
       done.length ? modLines(done, 20) : null,
       waiting ? h('div', { class: 'notice' }, icon('info'), 'Some files still need your download. Press Continue to see them.') : null,
-      r.remaining.length ? h('div', null, h('b', null, waiting ? 'Still open until those arrive' : 'Still wrong'), modLines(r.remaining)) : null,
+      fresh.length ? h('div', { class: 'notice warn' }, icon('alert'), h('div', null, h('b', null, 'New since the fix: Junction checked again and found this'), modLines(fresh))) : null,
+      still.length ? h('div', null, h('b', null, waiting ? 'Still open until those arrive' : 'Still wrong'), modLines(still)) : null,
+      fresh.length ? h('div', { class: 'hint' }, '“Check that the mods fit together” in the ⋯ menu looks for a fix for these too.') : null,
       r.left.length ? h('div', null, h('b', null, 'Left as it is: not asked about before Play until these mods change'), modLines(r.left, 6)) : null,
       h('div', { class: 'hint' }, `If something breaks, “Check that the mods fit together” in ${inst.name}’s ⋯ menu offers Undo, as does Undo here.`),
     ],

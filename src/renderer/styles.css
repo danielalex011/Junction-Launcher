@@ -577,6 +577,8 @@ kbd { background: var(--panel-3); border-radius: 4px; padding: 1px 6px; font-siz
 .modfix-list { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
 .modfix-row { padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-2); overflow-wrap: anywhere; }
 .modfix-choice { display: flex; flex-direction: column; gap: 6px; }
+.modfix-members { display: flex; flex-direction: column; gap: 12px; margin-top: 4px; padding-left: 14px; border-left: 2px solid var(--border); }
+.modfix-breaks { display: flex; gap: 6px; align-items: flex-start; margin-top: 4px; }
 .modfix-memory { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
 .modfix-memory .modfix-list { margin-top: 0; max-height: 300px; overflow-y: auto; }
 .modfix-memory > .btn { align-self: flex-start; }
@@ -596,6 +598,9 @@ kbd { background: var(--panel-3); border-radius: 4px; padding: 1px 6px; font-siz
 .rv-cfg { max-height: 200px; overflow-y: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
 .rv-cfg > div { display: flex; align-items: center; gap: 8px; }
 .rv-cfg code { color: var(--muted); overflow-wrap: anywhere; }
+.rv-cfg-kept { padding: 4px 12px 8px; font-size: 12px; }
+.rv-cfg-kept > div:first-child { display: flex; align-items: center; gap: 8px; }
+.rv-cfg-kept .rv-cfg { padding: 6px 0 0; }
 .rv-notused { color: var(--warn); }
 .rv-shared-list { max-height: 260px; overflow-y: auto; padding: 4px 12px 8px; }
 .rv-shared-row { padding: 6px 0; border-bottom: 1px solid var(--border); }

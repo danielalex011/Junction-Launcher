@@ -13,7 +13,7 @@ const path = require('path');
 const AdmZip = require('adm-zip');
 const { TYPE_DIR, isLinkedPack, hasSecondPack, layerOf, tidyVersion } = require('../instances');
 const { detectPackFormat, contentType, normRel, layerMark } = require('./modpacks');
-const { adoptable, projectKey, entryKey, sharedPairs, secondWins, shadowedRels, sharedPlan, virtualEntry, winnerOf } = require('./shared');
+const { fileVersion, adoptable, projectKey, entryKey, sharedPairs, secondWins, shadowedRels, sharedPlan, virtualEntry, winnerOf } = require('./shared');
 const { readModMetadata } = require('./metadata');
 const { CurseForge } = require('../sources/curseforge');
 const { safeJoin, ensureDir, exists, hashBuffer, hashFile, readJson, writeJson, matchKey } = require('../util');
@@ -359,7 +359,7 @@ class PackLink {
    * themselves): Map versionId -> { date, name }. Looked up once and kept in the cache. `cacheOnly`: never uses the network.
    * `soft`: a failed lookup isn't an error (those mods keep the main pack's copy).
    */
-  async versionInfo(pairs, { cacheOnly = false, soft = false } = {}) {
+  async versionInfo(pairs, { cacheOnly = false, soft = false, inst = null } = {}) {
     const file = path.join(this.ctx.paths.cache, 'modrinth-versions.json');
     const known = (await readJson(file, null)) || {};
     const want = [...new Set([...pairs.values()].flatMap((p) => [p.main, p.second]).filter((f) => f.source === 'modrinth' && f.versionId != null).map((f) => String(f.versionId)))];
@@ -375,7 +375,22 @@ class PackLink {
         if (!soft) throw new Error(`Couldn't check which of the two packs has the newer copy of some mods: ${describeError(e)} Nothing was changed. Try again in a minute.`);
       }
     }
-    return new Map(want.filter((id) => known[id]).map((id) => [id, known[id]]));
+    const out = new Map(want.filter((id) => known[id]).map((id) => [id, known[id]]));
+    out.prefer = inst ? await this.copyPrefs(inst) : null;
+    return out;
+  }
+
+  /**
+   * The copies of shared mods picked in the mod check (`inst.copyChoices`: project key -> { layer, at }): project key -> layer,
+   * for the picks that are still in place (a copy of that mod is in that pack's layer). sharedPlan keeps those, whichever is newer.
+   */
+  async copyPrefs(inst) {
+    const picks = Object.entries(inst?.copyChoices || {});
+    if (!picks.length) return null;
+    const entries = await this.freshEntries(inst.id);
+    const here = new Set(Object.values(entries).map((e) => `${layerOf(e)}|${entryKey(e)}`));
+    const out = new Map(picks.filter(([key, c]) => here.has(`${c.layer}|${key}`)).map(([key, c]) => [key, c.layer]));
+    return out.size ? out : null;
   }
 
   /** `entries` with the files of `moves` (Map rel -> the second pack's file) in the second pack's layer. */
@@ -423,7 +438,7 @@ class PackLink {
     const entries = await this.freshEntries(instId);
     const mainFiles = this.mainFilesOf(entries, (await this.storedRecord(inst)) || (await this.manifestFor(inst.pack).catch(() => null)));
     const secondFiles = await this.secondFiles(inst);
-    return shadowedRels(entries, mainFiles, secondFiles, await this.versionInfo(sharedPairs(mainFiles, secondFiles), { soft: true }));
+    return shadowedRels(entries, mainFiles, secondFiles, await this.versionInfo(sharedPairs(mainFiles, secondFiles), { soft: true, inst }));
   }
 
   /** The index entry for a pack file that is now on disk at `full`, in `layer` ('pack' or 'pack2'). */
@@ -541,7 +556,7 @@ class PackLink {
     // main-pack file or yours.
     const secondFiles = await this.secondFiles(inst);
     const pairs = sharedPairs(m.files, secondFiles);
-    const info = pairs.size ? await this.versionInfo(pairs, { soft: true }) : new Map();
+    const info = pairs.size ? await this.versionInfo(pairs, { soft: true, inst }) : new Map();
     const toSecond = new Map(adoptable(all, m.files, secondFiles, info));
     const seen = this.asSecond(all, toSecond);
     // Where the second pack's copy stands in, the main pack's file is not looked for (nothing else is taken to be it).
@@ -865,7 +880,7 @@ class PackLink {
   async sharedAfter(inst, next, secondNextFiles, entries, covered = []) {
     const secondFiles = secondNextFiles || await this.secondFiles(inst);
     const pairs = sharedPairs(next.files, secondFiles);
-    const info = await this.versionInfo(pairs);
+    const info = await this.versionInfo(pairs, { inst });
     const after = Object.fromEntries(Object.entries(entries).filter(([rel, e]) => layerOf(e) !== 'pack' && !covered.includes(rel)));
     const skip = shadowedRels(after, next.files, secondFiles, info);
     for (const f of next.files.filter((x) => x.type && !skip.has(x.rel))) after[after[f.rel] ? f.rel.replace('/', '/~') : f.rel] = virtualEntry(f, 'pack');
@@ -878,7 +893,7 @@ class PackLink {
 
   /** sharedPlan rows for a review: `switches` when the copy in use isn't the one here now. */
   sharedRows(rows, now) {
-    const here = new Set(Object.values(now).filter((e) => layerOf(e) !== 'mine' && e.sha1).map((e) => String(e.sha1).toLowerCase()));
+    const here = new Set(Object.values(now).filter((e) => e.sha1).map((e) => String(e.sha1).toLowerCase())); // a pack's file labelled yours counts too
     return rows.filter((r) => r.state !== 'absent').map(({ sha1, ...r }) => ({ ...r, switches: (r.state === 'stays' || r.state === 'switch') && Boolean(sha1) && !here.has(String(sha1).toLowerCase()) }));
   }
 
@@ -942,9 +957,11 @@ class PackLink {
       const k = byKey.get(r.key);
       if (k?.title) r.title = k.title;
       if (k?.icon && !r.icon) r.icon = k.icon;
-      // Without a version number (files shipped in the pack's overrides), the file names say what changes.
-      r.toVersionName = r.toVersionName || vNames.get(r.versionId) || path.basename(r.toRel || r.rel || '') || null;
-      if (r.fromRel) r.fromVersionName = r.fromVersionName || vNames.get(r.fromVersionId) || path.basename(r.fromRel);
+      // Without a version number (files shipped in the pack's overrides), the version in the file names says what changes.
+      r.toVersionName = r.toVersionName || vNames.get(r.versionId) || fileVersion(r.toRel || r.rel || '', r.fromRel) || null;
+      if (r.fromRel) r.fromVersionName = r.fromVersionName || vNames.get(r.fromVersionId) || fileVersion(r.fromRel, r.toRel);
+      // Two builds with the same version number (some sites do that): the file names say which is which.
+      if (r.fromRel && r.fromVersionName === r.toVersionName && r.fromRel !== r.toRel) [r.fromVersionName, r.toVersionName] = [fileVersion(r.fromRel, r.toRel), fileVersion(r.toRel, r.fromRel)];
       if (r.fromRel && r.fromVersionName === r.toVersionName) { r.fromVersionName = null; r.sameName = true; } // same file name, new contents
     }
   }
@@ -1147,7 +1164,7 @@ class PackLink {
     if (nextInfo) {
       const secondFiles = secondNext?.files || await this.secondFiles(inst);
       const pairs = sharedPairs(nextInfo.files, secondFiles);
-      const info = await this.versionInfo(pairs);
+      const info = await this.versionInfo(pairs, { inst });
       two = { secondFiles, pairs, info, wins: secondWins(pairs, info), skip: shadowedRels(await this.freshEntries(instId), nextInfo.files, secondFiles, info) };
     }
     // `made`: "Update both" made one backup for both packs already.

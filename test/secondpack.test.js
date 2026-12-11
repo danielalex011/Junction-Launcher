@@ -585,7 +585,9 @@ test('update both review: the main pack\'s own review first, the second pack wor
   assert.ok(p.main.added.some((r) => r.rel === 'mods/bettercaves-3.0.jar'), 'the main pack\'s review as it is on its own');
   assert.deepEqual([p.second.from.versionName, p.second.to.versionName, p.second.exact, p.second.layer], ['1.0', '1.1', true, 'pack2']);
   assert.deepEqual(p.second.plan, { add: 3, remove: 2, keep: 2 });
-  assert.deepEqual(p.second.mainCovers, ['sodium-0.6.0'], 'against Lantern 4.2.0: it ships a newer Sodium (0.6.1)');
+  // Against Lantern 4.2.0, which ships a newer Sodium (0.6.1): listed once, as a mod both packs ship, not also as "Not added".
+  assert.deepEqual(p.second.mainCovers, []);
+  assert.ok(p.second.shared.some((r) => /sodium/i.test(r.title) && r.use === 'pack'), JSON.stringify(p.second.shared));
   assert.deepEqual(p.second.shared.map((r) => [r.key, r.use]), [['modrinth:AANobbMI', 'pack'], ['modrinth:ZOOMR', 'pack2']]);
   assert.deepEqual(p.main.shared, [], 'the combined review lists the shared mods once, in the second part');
   assert.equal(p.second.mainConfigs, 1);
@@ -710,12 +712,13 @@ test('shared mods: the later upload wins; the same file, an unknown date or two 
   assert.equal(sharedPairs([{ rel: 'mods/a.jar', sha1: 'a' }], [modFile('mods/c.jar', 7, 3, 'c')]).size, 0, 'a match by file name only is not the same project');
 });
 
-test('shared mods: your own copy and a pack file you changed by hand are left alone', () => {
+test('shared mods: another version you put in and a pack file you changed by hand are left alone', () => {
   const main = [modFile('mods/t-3.jar', 7, 100, 'a')];
   const second = [modFile('mods/t-5.jar', 7, 200, 'b')];
   const entry = (extra) => ({ source: 'curseforge', projectId: 7, ...extra });
-  const mine = sharedPlan({ 'mods/t-9.jar': entry({ sha1: 'z' }) }, main, second);
-  assert.deepEqual([mine.rows[0].state, mine.bring.length, mine.drop.length], ['yours', 0, 0]);
+  // A mod both packs ship is never "your own copy": a version that is neither pack's file stays, and the row says which one.
+  const mine = sharedPlan({ 'mods/t-9.jar': entry({ sha1: 'z', versionName: '9' }) }, main, second);
+  assert.deepEqual([mine.rows[0].state, mine.rows[0].hereVersion, mine.bring.length, mine.drop.length], ['changed', '9', 0, 0]);
   const changed = sharedPlan({ 'mods/t-9.jar': entry({ sha1: 'z', fromPack: true }) }, main, second);
   assert.deepEqual([changed.rows[0].state, changed.bring.length, changed.drop.length], ['changed', 0, 0]);
   const older = sharedPlan({ 'mods/t-3.jar': entry({ sha1: 'a', fromPack: true }) }, main, second);

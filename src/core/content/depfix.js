@@ -534,9 +534,80 @@ class DepFix {
           if (use) { uses.push(this.prepare(run, target, use, node.title, texts)); break; }
         }
       }
-      out.push({ id: `code:${rel}`, kind: 'code', keys: list.map((h) => h.key), texts, options: [this.option(run, rel)], uses });
+      const to = list.every((h) => h.to === list[0].to) ? list[0].to : null;
+      out.push({ id: `code:${rel}`, kind: 'code', keys: list.map((h) => h.key), texts, options: [this.option(run, rel)], uses, cause: to });
     }
-    return out;
+    // Problems with the same cause (the mod that is missing something) go together. When both linked packs ship that mod,
+    // the group offers the other pack's copy of it once, with how many problems it fixes and what it would break.
+    const byCause = new Map();
+    for (const c of out) if (c.cause) byCause.set(c.cause, [...(byCause.get(c.cause) || []), c]);
+    const groups = [];
+    for (const [to, members] of byCause) {
+      const swap = await this.otherCopy(run, to, hits.filter((h) => h.to === to), members.flatMap((m) => m.texts), known, report);
+      if (members.length < 2 && !swap) continue;
+      const id = `cause:${to}`;
+      const node = run.virtual.get(to);
+      // A member's own fix that is that very copy is the group's option, not a second one.
+      if (swap) for (const m of members) m.uses = m.uses.filter((u) => !(u.rel === swap.change.rel && sha(u.c.sha1) === sha(swap.change.c.sha1)));
+      // What fixing them one by one does: the members that have a version that fits.
+      const separate = members.filter((m) => m.uses.length).reduce((n, m) => n + m.keys.length, 0);
+      for (const m of members) m.group = id;
+      groups.push({
+        id, kind: 'group', cause: node.title, causeVersion: modsFor(node.jar, run.env)?.[0]?.version || '', keys: members.flatMap((m) => m.keys),
+        texts: [], options: [], uses: swap ? [swap.change] : [], fixes: swap?.fixes || 0, breaks: swap?.breaks || [], separate,
+        best: swap && swap.fixes - swap.breaks.length > separate ? 'swap' : 'separate',
+      });
+    }
+    return [...groups, ...out];
+  }
+
+  /**
+   * The other linked pack's copy of the mod at `rel` (only when both packs ship it and the copy here is one of theirs), tried
+   * in the folder: { change, fixes: how many of `hits` it fixes, breaks: [text] what it would newly break }. null when there
+   * is no such copy, Junction can't fetch it, or it fixes none of them.
+   */
+  async otherCopy(run, rel, hits, why, known, report) {
+    const node = run.virtual.get(rel);
+    const entry = node ? run.entries[node.origin] || node.entry : null;
+    const key = entry ? entryKey(entry) : null;
+    if (!key) return null;
+    const shipped = run.lists.map((list) => [list, list.files.find((f) => projectKey(f) === key)]).filter(([, f]) => f);
+    if (shipped.length < 2) return null;
+    const here = layerOf(entry);
+    const pick = shipped.find(([list, f]) => list.layer !== here && sha(f.sha1) !== sha(entry.sha1) && f.urls?.length);
+    if (!pick) return null;
+    const c = this.packCandidate(pick[1], pick[0]);
+    report(null, `Trying ${pick[0].name}’s copy of ${node.title}`);
+    let file; let jar; let size;
+    try { file = await this.fetch(c); jar = readJar(file); size = await stamp(file); } catch (e) {
+      if (e instanceof CancelledError || e?.name === 'CancelledError') throw e;
+      run.warnings.add(`Couldn't download ${c.filename}: ${describeError(e)}`);
+      return null;
+    }
+    const mods = jar && modsFor(jar, run.env);
+    if (!mods?.length) return null;
+    const newRel = `mods/${path.basename(c.filename)}`;
+    const files = run.files().filter((f) => f.rel !== node.rel);
+    if (files.some((f) => f.rel === newRel)) return null;
+    files.push({ rel: newRel, file, jar, ...size });
+    const before = new Set(checkMods(run.files(), run.env).map(problemKey));
+    const added = checkMods(files, run.env).filter((p) => !before.has(problemKey(p)));
+    const world = await this.worldOf(run, files);
+    const renamed = new Map([...this.renamed(run), ...(node.origin ? [[node.origin, newRel]] : [])]);
+    const after = await this.broken(world, run.env, run.lists, run.original, renamed);
+    const back = (r) => (r === newRel ? node.rel : r);
+    const left = new Set(after.map((h) => pairKey({ from: back(h.from), to: back(h.to) })));
+    const fixes = hits.filter((h) => !left.has(pairKey(h))).length;
+    if (!fixes) return null;
+    const title = (r) => {
+      if (r === newRel) return { name: node.title, version: mods[0].version || '' };
+      const n = run.virtual.get(r);
+      return { name: n?.title || fileName(r), version: (n && modsFor(n.jar, run.env)?.[0]?.version) || '' };
+    };
+    const breaks = [...added.map(problemText), ...after.filter((h) => !known.has(pairKey({ from: back(h.from), to: back(h.to) }))).map((h) => codeText(h, title))];
+    const change = this.prepare(run, node.rel, { c, jar, file, size, newRel }, node.title, why);
+    change.swap = { pack: pick[0].name, layer: pick[0].layer };
+    return { change, fixes, breaks };
   }
 
   /**
@@ -634,12 +705,14 @@ class DepFix {
     const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     run.code = null; // what was read from the jars is large, and applying doesn't need it
     run.original = null;
-    this.plans.set(instId, { token, run, choices, uses, signature: signatureOf(files) });
+    // What was wrong before: after Fix, what is wrong that wasn't is told apart.
+    const before = [...problems.map(problemText), ...now.risks.map((r) => r.text)];
+    this.plans.set(instId, { token, run, choices, uses, before, signature: signatureOf(files) });
     const layerName = (rel) => { const l = layerOf(entries[rel]); return l === 'pack' ? inst.pack?.name : l === 'pack2' ? inst.pack2?.name : null; };
-    const shown = (c) => ({ title: c.title, add: !c.rel, from: c.from, to: c.to, via: c.c.via, beta: c.c.releaseType && c.c.releaseType !== 'release' ? c.c.releaseType : null, pack: c.rel ? layerName(c.rel) : null, file: fileName(c.newRel), why: c.why });
+    const shown = (c) => ({ title: c.title, add: !c.rel, from: c.from, to: c.to, via: c.c.via, beta: c.c.releaseType && c.c.releaseType !== 'release' ? c.c.releaseType : null, pack: c.rel ? layerName(c.rel) : null, file: fileName(c.newRel), why: c.why, swap: c.swap?.pack || null });
     const kept = new Set(now.remembered.map((r) => r.key));
     return {
-      token, name: inst.name, problems: problems.map(problemText), risks: now.risks.map((r) => r.text), remembered: now.remembered, warnings: [...run.warnings], advice: discouraged(run.files(), env).map(problemText),
+      token, name: inst.name, problems: problems.map(problemText), risks: now.risks.filter((r) => !r.accepted).map((r) => r.text), remembered: now.remembered, warnings: [...run.warnings], advice: discouraged(run.files(), env).map(problemText),
       choices: choices.map((c) => ({ ...c, left: Boolean(c.keys?.every((k) => kept.has(k))), uses: c.uses.map((u, i) => ({ id: `${c.id}#${i}`, ...shown(u) })) })),
       changes: run.changes.map(shown),
       manual: run.manual.map((m) => ({ title: m.title, to: m.c.versionName || m.c.filename, via: m.c.via, why: m.why })),
@@ -696,6 +769,24 @@ class DepFix {
     await this.remember(instId, keys, 'leave');
     this.plans.delete(instId);
     return { left: (await this.check(instId)).remembered.filter((r) => keys.includes(r.key)).map((r) => r.text) };
+  }
+
+  /**
+   * A mod both linked packs ship that the fix moved to the other pack's copy: that pick is remembered (inst.copyChoices), so
+   * the next update of either pack keeps it instead of switching back to the newer copy (see winnerOf). The review says so.
+   */
+  async rememberCopies(instId, run, changes) {
+    const picks = {};
+    for (const c of changes) {
+      const layer = c.c?.packLayer;
+      const old = c.rel ? run.entries[c.rel] : null;
+      if (!layer || !old || layerOf(old) === layer) continue;
+      const key = entryKey(old);
+      if (key && run.lists.filter((l) => l.files.some((f) => projectKey(f) === key)).length > 1) picks[key] = { layer, at: Date.now() };
+    }
+    if (!Object.keys(picks).length) return;
+    const inst = await this.instances.get(instId);
+    await this.instances.update(instId, { copyChoices: { ...(inst.copyChoices || {}), ...picks } });
   }
 
   /**
@@ -775,8 +866,11 @@ class DepFix {
     }
     this.plans.delete(instId);
     await this.remember(instId, keys, 'leave');
+    await this.rememberCopies(instId, run, changes);
     const after = await this.check(instId); // drops the ones a change just made moot
     out.remaining = [...after.problems, ...after.risks.filter((r) => !r.accepted)].map((p) => p.text);
+    const was = new Set(plan.before || []);
+    out.fresh = out.remaining.filter((t) => !was.has(t)); // what the fix itself broke
     out.left = after.remembered.filter((r) => keys.includes(r.key)).map((r) => r.text);
     report(1, 'Done');
     return out;

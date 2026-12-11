@@ -69,8 +69,13 @@ function byNumbers(a, b) {
   return at < 0 ? 0 : Math.sign(y.numbers[at] - x.numbers[at]);
 }
 
-/** Whose copy of a shared mod is used: 'pack2' only when the second pack's file is the newer one. */
+/**
+ * Whose copy of a shared mod is used: 'pack2' only when the second pack's file is the newer one, or when the mod check's pick
+ * (`info.prefer`, see PackLink.copyPrefs) says so. A pick is kept whichever copy is newer, so an update never switches it back.
+ */
 function winnerOf(pair, info) {
+  const pick = info?.prefer?.get(pair.key);
+  if (pick === 'pack' || pick === 'pack2') return pick;
   if (sameFile(pair)) return 'pack';
   const numbers = byNumbers(pair.main, pair.second);
   if (numbers) return numbers > 0 ? 'pack2' : 'pack';
@@ -82,13 +87,34 @@ function secondWins(pairs, info) {
   return new Set([...pairs.values()].filter((p) => winnerOf(p, info) === 'pack2').map((p) => p.key));
 }
 
-const versionOf = (f, info) => f.versionName || info?.get(String(f.versionId))?.name || path.basename(String(f.rel));
+const versionOf = (f, info) => f.versionName || info?.get(String(f.versionId))?.name || fileVersion(f.rel);
+
+/**
+ * The version part of a mod's file name: from the first part that starts with a number to the last part that differs from
+ * `other`'s name. 'kubejs-neoforge-2101.7.2-build.377.jar' (vs build.374) -> '2101.7.2-build.377',
+ * 'lithostitched-1.8.1-neoforge-21.1.jar' (vs 1.8.0) -> '1.8.1'. Without `other`: the first part that starts with a number.
+ * The file name when nothing like that is in it.
+ */
+function fileVersion(rel, other = null) {
+  const parts = (r) => path.basename(String(r || '')).replace(/\.(jar|zip)$/i, '').split(/[-_+]/);
+  const numeric = (x) => /^v?\d/i.test(x || '');
+  const a = parts(rel);
+  const b = other ? parts(other) : [];
+  const first = a.findIndex(numeric);
+  if (first < 0) return path.basename(String(rel));
+  let last = first;
+  if (other) for (let i = a.length - 1; i >= 0; i--) if (a[i] !== b[i]) { last = i; break; }
+  return a.slice(Math.min(first, last), Math.max(first, last) + 1).join('-');
+}
 
 /** The content.json entries that are a copy of this shared mod: [[rel, entry]]. */
 function copiesOf(entries, pair) {
   const shas = new Set([pair.main.sha1, pair.second.sha1].filter(Boolean).map(sha));
   return Object.entries(entries).filter(([rel, e]) => contentType(rel) && (entryKey(e) === pair.key || (e.sha1 && shas.has(sha(e.sha1)))));
 }
+
+/** A copy that is byte for byte one of the two packs' files: that pack's, even when it is labelled as yours. */
+const isPackFile = (pair, e) => Boolean(e.sha1) && [pair.main.sha1, pair.second.sha1].filter(Boolean).map(sha).includes(sha(e.sha1));
 
 /** A copy in a pack's layer that is neither pack's file: you changed it yourself. */
 const changedByYou = (pair, e) => Boolean(e.sha1) && ![pair.main.sha1, pair.second.sha1].filter(Boolean).map(sha).includes(sha(e.sha1));
@@ -125,8 +151,9 @@ function shadowedRels(entries, mainFiles, secondFiles, info) {
  * Returns { rows, bring: [{ key, layer, file, replaces: [rel] }], drop: [rel], relabel: [{ rel, layer, file }], waiting: Map,
  * superseded: [main-pack rel the second pack's newer copy stands in for] }.
  * A row, for the reviews: { key, title, type, use: 'pack'|'pack2', usedVersion, otherVersion, state }, state being
- *   'stays' (the winning copy is here already) · 'switch' (the copy in use changes) · 'yours' (you added your own copy) ·
- *   'changed' (you changed the pack's file) · 'absent' (neither is here)
+ *   'stays' (the winning copy is here already) · 'switch' (the copy in use changes) · 'changed' (the copy here is neither
+ *   pack's file: you changed it or put another version in; it stays, `hereVersion` says which) · 'absent' (neither is here).
+ * `chosen`: the copy in use was picked in the mod check (see winnerOf).
  */
 function sharedPlan(entries, mainFiles, secondFiles, info, { lost = new Set(), coming = new Set() } = {}) {
   const pairs = sharedPairs(mainFiles, secondFiles);
@@ -135,7 +162,10 @@ function sharedPlan(entries, mainFiles, secondFiles, info, { lost = new Set(), c
     const use = winnerOf(p, info);
     const file = use === 'pack2' ? p.second : p.main;
     const copies = copiesOf(entries, p);
-    const inPacks = copies.filter(([, e]) => layerOf(e) !== 'mine');
+    // A mod both packs ship is never "your own copy": a copy labelled yours that is one of the packs' files is that pack's file,
+    // and one that is neither pack's is another version you put in its place (it stays, like a pack file you changed).
+    const inPacks = copies.filter(([, e]) => layerOf(e) !== 'mine' || isPackFile(p, e));
+    const otherVersion = copies.find(([, e]) => layerOf(e) === 'mine' && !isPackFile(p, e));
     const row = {
       key: p.key, title: null, type: contentType(file.rel), use, usedVersion: versionOf(file, info),
       otherVersion: versionOf(use === 'pack2' ? p.main : p.second, info), sha1: file.sha1 || null, blocked: Boolean(file.blocked), state: 'stays',
@@ -143,10 +173,16 @@ function sharedPlan(entries, mainFiles, secondFiles, info, { lost = new Set(), c
     row.title = copies.map(([, e]) => e.title || e.meta?.name).find(Boolean) || p.main.title || p.second.title || path.basename(file.rel).replace(/\.(jar|zip)$/i, '');
     const same = sameFile(p);
     // Some sites give two builds the same version number: the file names say which is which.
-    if (!same && row.usedVersion === row.otherVersion) [row.usedVersion, row.otherVersion] = [file, use === 'pack2' ? p.main : p.second].map((f) => path.basename(String(f.rel)));
+    const loser = use === 'pack2' ? p.main : p.second;
+    if (!same && row.usedVersion === row.otherVersion) [row.usedVersion, row.otherVersion] = [fileVersion(file.rel, loser.rel), fileVersion(loser.rel, file.rel)];
+    if (info?.prefer?.has(p.key)) row.chosen = true;
     if (!same) out.rows.push(row);
-    if (copies.some(([, e]) => layerOf(e) === 'mine')) { row.state = 'yours'; continue; }
-    if (inPacks.some(([, e]) => changedByYou(p, e))) { row.state = 'changed'; continue; }
+    const changed = otherVersion || inPacks.find(([, e]) => changedByYou(p, e));
+    if (changed) {
+      row.state = 'changed';
+      row.hereVersion = changed[1].versionName || changed[1].meta?.version || fileVersion(changed[0]);
+      continue;
+    }
     if (use === 'pack2') out.superseded.push(p.main.rel);
     const have = inPacks.find(([, e]) => file.sha1 && sha(e.sha1) === sha(file.sha1));
     const others = inPacks.filter((c) => c !== have).map(([rel]) => rel);
@@ -180,4 +216,4 @@ const virtualEntry = (f, layer) => ({
   fromPack: layer === 'pack', fromPack2: layer === 'pack2' || undefined, source: f.source, projectId: f.projectId, versionId: f.versionId, sha1: f.sha1, title: f.title,
 });
 
-module.exports = { adoptable, projectKey, entryKey, sharedPairs, winnerOf, secondWins, shadowedRels, sharedPlan, virtualEntry, copiesOf };
+module.exports = { fileVersion, sameFile, isPackFile, adoptable, projectKey, entryKey, sharedPairs, winnerOf, secondWins, shadowedRels, sharedPlan, virtualEntry, copiesOf };
