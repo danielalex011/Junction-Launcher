@@ -90,7 +90,7 @@ See your skin and cape in 3D, switch capes, keep a wardrobe of saved skins and a
 
 ### Settings that explain themselves
 
-Memory and Java per instance (with Generational ZGC and tuned G1 presets), download speed and parallelism, how many update backups to keep, and how much room is left on the drive that holds your data. Junction warns before a modpack install that would leave under 10% or 5 GB free.
+Memory and Java per instance (with Generational ZGC and tuned G1 presets). The Recommended memory learns from how you play: Java writes a small log of its memory use to the instance's `logs` folder, and after two sessions Junction suggests what the game really needed plus some room. That log never leaves your PC. Also download speed and parallelism, how many update backups to keep, and how much room is left on the drive that holds your data. Junction warns before a modpack install that would leave under 10% or 5 GB free.
 
 <img src="docs/screenshots/settings.png" alt="Settings, Downloads and storage: download limits, backups, cache and free space">
 

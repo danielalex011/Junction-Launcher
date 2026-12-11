@@ -18,6 +18,7 @@ const { Home } = require('../core/home');
 const { composeHead, steveHead } = require('../core/skin');
 const { Skins } = require('../core/skins');
 const { compareSources } = require('../core/sources/choose');
+const { descriptionHtml, projectInfo, galleryOf, projectExtras } = require('../core/sources/projectpage');
 const { ErrorLog, scrub } = require('../core/errorlog');
 const { ContentManager } = require('../core/content/manager');
 const { Modpacks } = require('../core/content/modpacks');
@@ -31,6 +32,8 @@ const { detectInstance, importInstance, scanLaunchers } = require('../core/conte
 const { listGameVersions } = require('../core/minecraft/versions');
 const { listLoaderVersions, pickDefault, LOADER_NAMES } = require('../core/loaders');
 const { prepareInstance, launch } = require('../core/minecraft/launch');
+const gclog = require('../core/gclog');
+const { javaMajorFor } = require('../core/minecraft/java');
 const { createHintDetector, attachFiles } = require('../core/minecraft/crashhints');
 const { shortId, sniffImage } = require('../core/util');
 const { loadBuildConfig } = require('../core/build-config');
@@ -64,7 +67,7 @@ if (DEV_DATA) {
 const APP_ICON = path.join(__dirname, '..', 'renderer', IDENTITY.icon);
 let win = null;
 const bgDir = () => path.join(ctx.root, 'appearance'); // the chosen background picture (copied here)
-let ctx; let accounts; let skins; let instances; let sources; let content; let templates; let modpacks; let home; let news; let packlink; let secondpack; let depfix; let errorLog;
+let ctx; let accounts; let skins; let instances; let sources; let content; let templates; let modpacks; let home; let news; let packlink; let secondpack; let depfix; let errorLog; let memLog;
 const running = new Map();
 const lastHints = new Map(); // instance id -> plain-words reasons the last run failed (kept after the game closes, until the next launch)
 const blockedSessions = new Map();
@@ -155,12 +158,6 @@ function startBlockedSession(instId, items) {
   return { sessionId, status: w.status(), downloadsDir: app.getPath('downloads') };
 }
 
-function renderBody(project) {
-  if (!project?.body) return '';
-  const html = project.bodyFormat === 'markdown' ? marked.parse(project.body, { gfm: true, breaks: false }) : project.body;
-  return html;
-}
-
 function registerIpc() {
   handle('app:info', async () => ({
     version: VERSION,
@@ -245,16 +242,22 @@ function registerIpc() {
   // --- memory recommendations (per instance), the pre-launch range check and the Java version presets need
   const memoryInfo = async (inst) => {
     const gameDir = instances.gameDir(inst.id);
-    const count = async (dir, re) => (await fs.promises.readdir(path.join(gameDir, dir)).catch(() => [])).filter((n) => re.test(n)).length;
     let rec = null; // a failing recommendation must never break a page or a launch: "No recommendation" instead
+    let scan = null;
     try {
       const pack = await memrec.readPackMemory(gameDir, inst);
       const totalMB = Math.floor(os.totalmem() / 1024 / 1024);
-      rec = memrec.recommend({ pack, mods: await count('mods', /\.jar$/i), shaders: await count('shaderpacks', /./), resourcePacks: await count('resourcepacks', /./), totalMB, name: inst.pack?.name || inst.name });
+      scan = await memrec.scanInstance(gameDir);
+      rec = memrec.recommend({ pack, ...scan, sessions: inst.memSessions, totalMB, name: inst.pack?.name || inst.name });
     } catch (e) { console.error('memory recommendation failed:', e.message); }
     const defaultMB = ctx.settings.get('memoryMax');
     const mode = memrec.memoryMode(inst);
-    return { rec, mode, defaultMB, effectiveMB: memrec.effectiveMB(inst, rec, defaultMB) };
+    const effectiveMB = memrec.effectiveMB(inst, rec, defaultMB);
+    // Measured, but this instance uses its own amount or the default: never changed, only a hint when it is clearly off.
+    const hint = rec?.source === 'measured' && mode !== 'recommended' && Math.abs(rec.mb - effectiveMB) >= 1024
+      ? `Your last ${rec.measured.sessions} sessions suggest ${memrec.gbText(rec.mb)}${rec.measured.more ? ' (it ran short of memory)' : rec.measured.less ? ' (it never used more than half)' : ''}. Pick Recommended to use that.`
+      : null;
+    return { rec, mode, defaultMB, effectiveMB, hint, jarMB: scan?.jarMB ?? null };
   };
   handle('inst:memoryInfo', async (id) => memoryInfo(await instances.get(id)));
   handle('inst:memoryInfoAll', async () => {
@@ -281,13 +284,29 @@ function registerIpc() {
   handle('inst:launch', async (id) => {
     if (running.has(id)) throw new Error('This instance is already running.');
     const stored = await instances.get(id);
-    const inst = { ...stored, memoryMax: (await memoryInfo(stored).catch(() => null))?.effectiveMB || stored.memoryMax };
+    const memInfo = await memoryInfo(stored).catch(() => null);
+    const inst = { ...stored, memoryMax: memInfo?.effectiveMB || stored.memoryMax };
     const entry = { state: 'preparing', log: [], child: null, windowMode: 'keep' };
     running.set(id, entry);
     send('inst:state', { id, state: 'preparing' });
     try {
       const creds = await accounts.launchCredentials();
       const prepared = await ctx.tasks.run(`Preparing ${inst.name}`, (t) => prepareInstance(ctx, inst, t.update), { instanceId: id, kind: 'prepare', icon: 'instance' });
+      // Measuring memory: Java's own GC log, read after the game closes. Skipped when the flags don't fit this Java.
+      const gameDir = instances.gameDir(id);
+      let gcArgs = [];
+      let gcOff = null;
+      let javaMajor = null;
+      try {
+        const own = !path.resolve(prepared.java).toLowerCase().startsWith(path.resolve(ctx.paths.runtimes).toLowerCase() + path.sep);
+        const tested = own ? await testJava(prepared.java).catch(() => null) : null;
+        javaMajor = own ? (tested?.ok ? tested.major : null) : javaMajorFor(prepared.version);
+        const plan = gclog.gcLogPlan(javaMajor, { userArgs: `${ctx.settings.get('jvmArgs') || ''} ${inst.jvmArgs || ''}`, vendor: tested?.summary || '' });
+        gcArgs = plan.args;
+        gcOff = plan.why;
+        if (gcArgs.length) await gclog.clearGcLog(gameDir);
+      } catch (e) { gcArgs = []; gcOff = `could not be set up: ${e.message}`; }
+      memLog?.write('memory', gcArgs.length ? `${inst.name}: launch with GC logging (Java ${javaMajor}): ${gcArgs.join(' ')}` : `${inst.name}: launch without GC logging: ${gcOff}`);
       let pending = [];
       let flushTimer = null;
       const flush = () => { flushTimer = null; if (pending.length) { send('inst:log', { id, lines: pending }); pending = []; } };
@@ -302,13 +321,15 @@ function registerIpc() {
       const onLog = (line) => {
         const hint = detector.push(line);
         if (hint) addHint(hint).catch(() => {});
+        if (!entry.oom && gclog.OOM_LINE.test(line)) entry.oom = true;
         entry.log.push(line);
         if (entry.log.length > 8000) entry.log.splice(0, entry.log.length - 6000);
         pending.push(line);
         if (!flushTimer) flushTimer = setTimeout(flush, 150);
       };
       entry.child = await launch(ctx, inst, prepared, creds, {
-        gameDir: instances.gameDir(id),
+        gameDir,
+        extraJvmArgs: gcArgs,
         onLog,
         onExit: async ({ code, crashReport, playedMs }) => {
           const last = detector.end();
@@ -316,7 +337,14 @@ function registerIpc() {
           flush();
           running.delete(id);
           const cur = await instances.get(id).catch(() => null);
-          if (cur) await instances.update(id, { playtimeMs: (cur.playtimeMs || 0) + playedMs });
+          let memSessions;
+          try { // a short summary of how much memory this session used (the last five are kept)
+            const { session, why } = await gclog.finishSession(gameDir, { logging: gcArgs.length > 0, notLogged: gcOff, minutes: playedMs / 60000, xmxMB: Number(inst.memoryMax) || ctx.settings.get('memoryMax'), javaMajor, jarMB: memInfo?.jarMB ?? null, oom: entry.oom });
+            if (session) memSessions = gclog.addSession(cur?.memSessions, session);
+            memLog?.write('memory', `${inst.name}: ${why}`);
+          } catch (e) { memLog?.write('memory', `${inst.name}: reading the GC log failed: ${e.message}`); }
+          if (cur) await instances.update(id, { playtimeMs: (cur.playtimeMs || 0) + playedMs, ...(memSessions ? { memSessions } : {}) });
+          else if (memSessions) memLog?.write('memory', `${inst.name}: the instance is gone, session not saved`);
           send('inst:state', { id, state: null, exit: { code, crashReport } });
           if (!win || win.isDestroyed()) {
             if (running.size === 0) app.quit(); // window was closed while playing
@@ -480,9 +508,13 @@ function registerIpc() {
   handle('browse:search', async (params) => searchAll(ctx, sources, params));
   handle('browse:categories', async (type) => categoriesFor(ctx, sources, String(type || 'mod')));
   handle('browse:project', async (source, id) => {
+    // Mojang's version list (cached) groups the versions; never wait long for it.
+    const known = Promise.race([listGameVersions(ctx).then((l) => l.map((v) => v.id)), new Promise((r) => setTimeout(() => r(null), 1500))]).catch(() => null);
     const p = source === 'modrinth' ? await sources.modrinth.project(id) : await sources.curseforge.project(id);
-    return { ...p, bodyHtml: renderBody(p), body: undefined };
+    return { ...p, bodyHtml: descriptionHtml(p), body: undefined, info: projectInfo(p, { known: await known }), pictures: galleryOf(p) };
   });
+  // Modrinth's creators and newest file: asked for after the window is open, cached per project.
+  handle('browse:projectExtras', async (source, id) => projectExtras(sources, String(source), String(id)));
   handle('browse:versions', async (source, id, filters = {}) => {
     const loaders = filters.loader ? (compatibleLoaders(filters.loader, filters.gameVersion).length ? compatibleLoaders(filters.loader, filters.gameVersion) : [filters.loader]) : undefined;
     const list = await sources[source].versions(id, { gameVersion: filters.gameVersion || undefined, loaders: filters.type === 'mod' ? loaders : undefined });
@@ -1159,6 +1191,7 @@ app.whenReady().then(async () => {
   const fetchImpl = process.env.JUNCTION_FETCH_MOCK ? require(process.env.JUNCTION_FETCH_MOCK) : undefined;
   ctx = await createContext(dataRoot(), { crypto: osCrypto, fetchImpl, builtins: loadBuildConfig({ appRoot: app.getAppPath() }) });
   errorLog = new ErrorLog(ctx.root, { secrets: () => ctx.settings.secretValues() });
+  memLog = new ErrorLog(ctx.root, { name: 'memory.log', secrets: () => ctx.settings.secretValues() }); // memory measuring: what was measured, or why not
   accounts = await new Accounts(ctx).load();
   skins = new Skins(ctx, accounts);
   instances = new Instances(ctx);

@@ -192,7 +192,8 @@ function settingsMemory(s, info, auto) {
             h('a', { href: '#', class: 'i-title ellipsis', onclick: (e) => { e.preventDefault(); go('instance', { id: i.id, tab: 'settings' }); } }, i.name),
             h('span', null, inf ? MODE_TEXT[inf.mode] : '—'),
             h('span', null, inf ? M.gbText(inf.effectiveMB) : '—'),
-            h('span', { title: inf?.rec?.reason || '' }, inf?.rec ? `${M.gbText(inf.rec.mb)} · ${inf.rec.label}` : 'No recommendation')); }))) : null,
+            h('span', { class: 'mem-rec-src', title: inf?.rec ? `${inf.rec.reason}\n${inf.rec.label}` : '' }, inf?.rec ? `${M.gbText(inf.rec.mb)} · ${inf.rec.basis || inf.rec.label}` : 'No recommendation',
+              inf?.rec?.progress ? h('div', { class: 'hint' }, inf.rec.progress) : null)); }))) : null,
       h('div', { class: 'section' }, h('h3', null, 'Instances with their own memory'),
         h('p', null, 'These ignore the default above. “Use default” removes the instance\'s own setting.'),
         own.length

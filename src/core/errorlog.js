@@ -20,9 +20,9 @@ function scrub(text, secrets = []) {
 }
 
 class ErrorLog {
-  constructor(dir, { secrets = () => [] } = {}) {
+  constructor(dir, { secrets = () => [], name = 'window-errors.log' } = {}) {
     this.secrets = secrets;
-    this.file = path.join(dir, 'logs', 'window-errors.log');
+    this.file = path.join(dir, 'logs', name);
   }
 
   /** Appends one entry. Never throws: logging must not cause problems of its own. */

@@ -36,6 +36,8 @@ function normalizeMod(m) {
     downloads: m.downloadCount,
     icon: m.logo?.thumbnailUrl || m.logo?.url || null,
     updated: m.dateModified,
+    created: m.dateCreated || null,
+    released: m.dateReleased || null,
     type: CLASS_REV[m.classId] || 'mod',
     classId: m.classId,
     url: m.links?.websiteUrl || `https://www.curseforge.com/minecraft/search?search=${enc(m.slug)}`,
@@ -43,9 +45,14 @@ function normalizeMod(m) {
     gameVersions: [...new Set(idx.map((i) => i.gameVersion).filter(isMcVersion))],
     allowDistribution: m.allowModDistribution !== false,
     latestFilesIndexes: idx,
+    latestFiles: (m.latestFiles || []).map((f) => ({ id: f.id, fileDate: f.fileDate, displayName: f.displayName, fileName: f.fileName, releaseType: f.releaseType })),
     links: { source: m.links?.sourceUrl, issues: m.links?.issuesUrl, wiki: m.links?.wikiUrl },
-    gallery: (m.screenshots || []).map((s) => ({ url: s.url, title: s.title })),
+    // Not in CurseForge's published schema, but sent by the live API (checked Dec 2026): socialLinks [{ type, url }], licenseType, authors[].avatarUrl.
+    socialLinks: (m.socialLinks || []).filter((l) => l && l.url).map((l) => ({ type: l.type, url: l.url })),
+    license: m.licenseType || null,
+    gallery: (m.screenshots || []).map((s) => ({ url: s.thumbnailUrl || s.url, full: s.url, title: s.title || null, description: s.description || null })),
     authors: (m.authors || []).map((a) => a.name).filter(Boolean),
+    authorList: (m.authors || []).filter((a) => a?.name).map((a) => ({ name: a.name, url: a.url || null, avatar: a.avatarUrl || null })),
   };
 }
 

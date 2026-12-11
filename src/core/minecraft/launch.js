@@ -51,7 +51,7 @@ function supportsQuickPlay(version) {
   return (version.arguments?.game || []).some((a) => typeof a === 'object' && a.rules?.some((r) => r.features?.is_quick_play_multiplayer));
 }
 
-function buildLaunchArgs(ctx, inst, prepared, creds, gameDir, assetsDir) {
+function buildLaunchArgs(ctx, inst, prepared, creds, gameDir, assetsDir, { extraJvmArgs = [] } = {}) {
   const { version, files } = prepared;
   const sep = process.platform === 'win32' ? ';' : ':';
   const classpath = [...files.libraries, files.clientJar];
@@ -112,6 +112,7 @@ function buildLaunchArgs(ctx, inst, prepared, creds, gameDir, assetsDir) {
     `-Xms${memMin}M`, `-Xmx${memMax}M`,
     ...splitArgs(ctx.settings.get('jvmArgs')),
     ...splitArgs(inst.jvmArgs),
+    ...extraJvmArgs, // Junction's own, e.g. GC logging for the memory measurement (gclog.js)
   ];
   // log4j expects a URI here. A plain Windows path only loads through its fallback, and NeoForge logs "Error parsing URI" first.
   const logging = version.logging?.client?.argument && files.loggingFile
@@ -132,10 +133,10 @@ function buildLaunchArgs(ctx, inst, prepared, creds, gameDir, assetsDir) {
   return [...jvm, ...custom, ...logging, version.mainClass, ...game];
 }
 
-async function launch(ctx, inst, prepared, creds, { gameDir, onLog = () => {}, onExit = () => {} }) {
+async function launch(ctx, inst, prepared, creds, { gameDir, extraJvmArgs = [], onLog = () => {}, onExit = () => {} }) {
   await ensureDir(gameDir);
   const assetsDir = await prepareLegacyAssets(ctx, prepared.files.assets, gameDir);
-  const args = buildLaunchArgs(ctx, inst, prepared, creds, gameDir, assetsDir);
+  const args = buildLaunchArgs(ctx, inst, prepared, creds, gameDir, assetsDir, { extraJvmArgs });
   // Never shown, not even in the Logs tab people copy into bug reports: the access token, the sign-in app ID, the Xbox user ID.
   const hide = makeRedactor([[creds.accessToken, '<access token>'], [ctx.settings.get('msClientId'), '<client id>'], [creds.xuid, '<xuid>']]);
   onLog(`[Junction] Java: ${prepared.java}`);

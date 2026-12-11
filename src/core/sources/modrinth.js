@@ -1,6 +1,7 @@
 'use strict';
 // Modrinth API v2 client, normalised to Junction's shared project/version shape.
 const API = 'https://api.modrinth.com/v2';
+const API_V3 = 'https://api.modrinth.com/v3';
 
 const enc = encodeURIComponent;
 const { niceName } = require('./categories');
@@ -39,19 +40,29 @@ function normalizeProject(p) {
     follows: p.followers,
     icon: p.icon_url || null,
     updated: p.updated,
+    published: p.published || null,
     type: p.project_type,
     url: `https://modrinth.com/${p.project_type}/${p.slug}`,
     categories: p.categories || [],
+    additionalCategories: p.additional_categories || [],
     loaders: p.loaders || [],
     gameVersions: p.game_versions || [],
     clientSide: p.client_side,
     serverSide: p.server_side,
+    environment: p.environment || [], // replaces client_side / server_side (both still sent)
     license: p.license?.id,
+    licenseName: p.license?.name || null,
+    licenseUrl: p.license?.url || null,
     links: {
       source: p.source_url, issues: p.issues_url, wiki: p.wiki_url, discord: p.discord_url,
     },
-    gallery: (p.gallery || []).map((g) => ({ url: g.url, title: g.title, featured: Boolean(g.featured) })),
+    donations: (p.donation_urls || []).map((d) => ({ platform: d.platform, id: d.id, url: d.url })),
+    // `url` is a small preview, `raw_url` the full picture.
+    gallery: (p.gallery || []).map((g) => ({
+      url: g.url, full: g.raw_url || g.url, title: g.title || null, description: g.description || null, date: g.created || null, featured: Boolean(g.featured), ordering: g.ordering ?? 0,
+    })),
     team: p.team || null,
+    organization: p.organization || null,
   };
 }
 
@@ -128,6 +139,21 @@ class Modrinth {
       }
     }
     return out;
+  }
+
+  /** A project's team members (raw: { user: { username, avatar_url }, role, is_owner, ordering }). */
+  async members(id) {
+    return this.ctx.http.json(`${API}/project/${enc(id)}/members`);
+  }
+
+  /** The organization that owns a project ({ name, slug, icon_url, ... }), or null. Only on API v3; 404 when there is none. */
+  async organization(id) {
+    try {
+      return await this.ctx.http.json(`${API_V3}/project/${enc(id)}/organization`);
+    } catch (e) {
+      if (e?.status === 404) return null;
+      throw e;
+    }
   }
 
   async versions(id, { gameVersion, loaders } = {}) {

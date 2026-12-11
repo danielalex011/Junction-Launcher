@@ -395,7 +395,7 @@ function installFromDialog(hit, alts, target) {
         rows.push(h('div', { class: 'sc-ver' }, v.name || v.versionNumber));
         rows.push(h('div', { class: 'sc-meta' },
           h('span', { class: `badge plain ${v.releaseType === 'release' ? 'good' : 'warn'}` }, v.releaseType),
-          h('span', null, v.date ? `${new Date(v.date).toLocaleDateString()} (${ago(v.date)})` : ''),
+          h('span', null, v.date ? `${fmtDay(v.date)} (${ago(v.date)})` : ''),
           v.downloads != null ? h('span', null, icon('download', 12), ` ${fmtNum(v.downloads)}`) : null,
           v.size ? h('span', null, fmtBytes(v.size)) : null));
         if (isPack) rows.push(h('div', { class: 'sc-pack' }, `Minecraft ${v.gameVersions.join(', ') || 'unknown'} · ${v.loaders.map((l) => LOADER[l] || l).join(', ') || 'loader not listed'}`));
@@ -471,7 +471,7 @@ async function projectDialog(hit, { instance = null, tab = 'about', onInstalled 
     const type = project.type || hit.type;
     const srcRow = h('div', { class: 'row wrap' },
       alts.length > 1 ? h('div', { class: 'seg' }, alts.map((a) => h('button', { type: 'button', class: a.source === current.source ? 'on' : '', onclick: () => { current = a; show(); } }, SRC[a.source]))) : sourceBadge(current.source, project.url),
-      h('span', { class: 'muted small' }, `${fmtNum(project.downloads)} downloads${project.author ? ` · by ${project.author}` : ''}${project.license ? ` · ${project.license}` : ''}`),
+      h('span', { class: 'muted small' }, `${fmtNum(project.downloads)} downloads${project.author ? ` · by ${project.author}` : ''}`),
       h('div', { class: 'grow' }),
       alts.length > 1 ? h('button', {
         class: 'btn sm primary', type: 'button', onclick: async (e) => {
@@ -482,24 +482,39 @@ async function projectDialog(hit, { instance = null, tab = 'about', onInstalled 
           e.currentTarget.disabled = false;
         },
       }, icon('download', 14), 'Install') : null,
-      project.links?.source ? h('button', { class: 'btn sm ghost', type: 'button', onclick: () => call('shell:open', project.links.source) }, 'Source') : null,
-      project.links?.issues ? h('button', { class: 'btn sm ghost', type: 'button', onclick: () => call('shell:open', project.links.issues) }, 'Issues') : null,
       h('button', { class: 'btn sm', type: 'button', onclick: () => call('shell:open', project.url) }, icon('external', 14), `Open on ${SRC[current.source]}`));
     const tabBar = h('div', { class: 'tabs', style: { marginBottom: 0 } });
     const pane = h('div', { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } });
+    const pictures = project.pictures || [];
+    const tabList = [['about', 'Description'], pictures.length ? ['gallery', `Gallery (${pictures.length})`] : null, ['versions', 'Versions']].filter(Boolean);
+    if (!tabList.some(([k]) => k === activeTab)) activeTab = 'about';
     const setTab = (t) => {
       activeTab = t;
-      tabBar.replaceChildren(...[['about', 'Description'], ['versions', 'Versions']].map(([k, l]) => h('button', { type: 'button', class: k === t ? 'on' : '', onclick: () => setTab(k) }, l)));
+      tabBar.replaceChildren(...tabList.map(([k, l]) => h('button', { type: 'button', class: k === t ? 'on' : '', onclick: () => setTab(k) }, l)));
       if (t === 'about') {
         const frame = h('iframe', { class: 'desc-frame', sandbox: 'allow-popups allow-popups-to-escape-sandbox', referrerpolicy: 'no-referrer' });
         const f = frameTheme();
-        frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>
+        // The frame gets its own policy on top of the page's: no scripts, no frames (embedded videos arrive as link cards), pictures over https only.
+        frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; media-src https:; style-src 'unsafe-inline'; frame-src 'none'"><base target="_blank"><style>
           :root{color-scheme:${f.light ? 'light' : 'dark'}}
           body{font-family:system-ui,"Segoe UI",sans-serif;color:${f.text};background:${f.bg};margin:18px;line-height:1.6;font-size:14px}
-          a{color:${f.accent}} img,video,iframe{max-width:100%;height:auto;border-radius:6px} pre,code{background:${f.code};border-radius:5px;padding:2px 5px;font-size:12px;overflow:auto}
+          a{color:${f.accent}} img,video{max-width:100%;height:auto;border-radius:6px} pre,code{background:${f.code};border-radius:5px;padding:2px 5px;font-size:12px;overflow:auto}
           blockquote{border-left:3px solid ${f.border};margin:0;padding:2px 14px;color:${f.muted}} table{border-collapse:collapse} td,th{border:1px solid ${f.border};padding:4px 8px} h1,h2,h3{line-height:1.25} hr{border:0;border-top:1px solid ${f.border}}
+          .jx-embed{display:flex;flex-direction:column;gap:8px;width:min(480px,100%);margin:12px 0;padding:8px;border:1px solid ${f.border};border-radius:10px;background:${f.code};color:${f.text};text-decoration:none;box-sizing:border-box}
+          .jx-embed{cursor:pointer;transition:border-color .12s,transform .12s,box-shadow .12s}
+          .jx-embed:hover{border-color:${f.accent};transform:translateY(-1px);box-shadow:0 6px 18px rgba(0,0,0,.25)}
+          .jx-label{display:flex;align-items:center;gap:6px;font-weight:600;padding:0 4px}
+          .jx-embed:hover .jx-label{color:${f.accent}} .jx-out{flex:none;opacity:.7}
+          .jx-thumb{position:relative;display:block;aspect-ratio:16/9;border-radius:6px;overflow:hidden;background:${f.border}}
+          .jx-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:0;transition:filter .12s}
+          .jx-embed:hover .jx-thumb img{filter:brightness(.8)}
+          .jx-thumb svg{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);transition:transform .12s;filter:drop-shadow(0 2px 6px rgba(0,0,0,.5))}
+          .jx-embed:hover .jx-thumb svg{transform:translate(-50%,-50%) scale(1.12)}
+          .jx-link{flex-direction:row;align-items:center;justify-content:space-between;width:min(360px,100%)} .jx-host{color:${f.muted};font-size:12px}
           </style></head><body>${project.bodyHtml || `<p>${(project.summary || '').replace(/[<>&]/g, '')}</p>`}</body></html>`;
-        pane.replaceChildren(frame);
+        pane.replaceChildren(h('div', { class: 'pd-about' }, frame, projectInfoPanel(project, current, { onViewAll: () => setTab('versions') })));
+      } else if (t === 'gallery') {
+        pane.replaceChildren(galleryGrid(pictures));
       } else {
         renderVersions(project, type, pane);
       }
@@ -532,13 +547,13 @@ async function projectDialog(hit, { instance = null, tab = 'about', onInstalled 
           return h('div', { class: 'item current' },
             h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis' }, v.name || v.versionNumber), h('div', { class: 'i-file ellipsis' }, file?.filename || '')),
             h('div', { class: 'i-ver ellipsis' }, `${v.gameVersions.slice(0, 3).join(', ')}${v.loaders.length ? ` · ${v.loaders.map((l) => LOADER[l] || l).join(', ')}` : ''}`),
-            h('div', null, h('span', { class: `badge plain ${v.releaseType === 'release' ? 'good' : 'warn'}` }, v.releaseType), h('div', { class: 'i-file' }, ago(v.date))),
+            h('div', null, h('span', { class: `badge plain ${v.releaseType === 'release' ? 'good' : 'warn'}` }, v.releaseType), h('div', { class: 'i-file', title: fmtDayTime(v.date) }, ago(v.date))),
             h('div', { class: 'i-actions' }, h('span', { class: 'badge good plain' }, icon('check', 12), 'Installed')));
         }
         return h('div', { class: 'item' },
           h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis' }, v.name || v.versionNumber), h('div', { class: 'i-file ellipsis' }, file?.filename || '')),
           h('div', { class: 'i-ver ellipsis', title: `${v.gameVersions.join(', ')} · ${v.loaders.join(', ')}` }, `${v.gameVersions.slice(0, 3).join(', ')}${v.gameVersions.length > 3 ? '…' : ''}${v.loaders.length ? ` · ${v.loaders.map((l) => LOADER[l] || l).join(', ')}` : ''}`),
-          h('div', null, h('span', { class: `badge plain ${v.releaseType === 'release' ? 'good' : 'warn'}` }, v.releaseType), h('div', { class: 'i-file' }, ago(v.date))),
+          h('div', null, h('span', { class: `badge plain ${v.releaseType === 'release' ? 'good' : 'warn'}` }, v.releaseType), h('div', { class: 'i-file', title: fmtDayTime(v.date) }, ago(v.date))),
           h('div', { class: 'i-actions' }, h('button', {
             class: 'btn sm primary', type: 'button', onclick: async (e) => {
               e.currentTarget.disabled = true;
@@ -557,4 +572,136 @@ async function projectDialog(hit, { instance = null, tab = 'about', onInstalled 
     }
   }
   show();
+}
+
+// ----- project window: info panel, gallery, picture viewer
+
+/** "2 years ago", with the exact date on hover. */
+function whenEl(ts) {
+  const t = Date.parse(ts);
+  return Number.isFinite(t) ? h('span', { title: fmtDayTime(t) }, ago(t)) : null;
+}
+
+const LINK_ICONS = { issues: 'alert', source: 'terminal', wiki: 'file', discord: 'chat', website: 'compass', donate: 'box', social: 'external' };
+
+/** The panel next to the description. Sections without data are left out; Modrinth's creators and latest file are filled in when they arrive. */
+function projectInfoPanel(project, site, { onViewAll } = {}) {
+  const info = project.info || {};
+  const sec = (title, ...kids) => h('section', { class: 'pd-sec' }, h('h3', null, title), ...kids);
+  const chip = (text, title) => h('span', { class: 'pd-chip', title: title || null }, text);
+  const row = (label, value) => (value ? h('div', { class: 'pd-row' }, h('span', { class: 'muted' }, label), h('span', { class: 'pd-val' }, value)) : null);
+
+  let compat = null;
+  if (info.compat) {
+    const { versions, loaders, sides } = info.compat;
+    let verBox = null;
+    if (versions) {
+      verBox = h('div', { class: 'pd-chips' }, versions.shown.map((v) => chip(v)));
+      if (versions.more.length) {
+        const more = h('button', { type: 'button', class: 'pd-chip pd-more', onclick: () => more.replaceWith(...versions.more.map((v) => chip(v))) }, `+${versions.more.length} versions`);
+        verBox.append(more);
+      }
+    }
+    compat = sec('Compatibility',
+      verBox ? h('div', { class: 'pd-sub' }, 'Minecraft') : null, verBox,
+      loaders.length ? h('div', { class: 'pd-sub' }, 'Loaders') : null, loaders.length ? h('div', { class: 'pd-chips' }, loaders.map((l) => chip(l))) : null,
+      sides ? h('div', { class: 'pd-sub' }, 'Runs on') : null, sides ? h('div', { class: 'pd-chips' }, chip(sides)) : null);
+  }
+
+  const links = info.links?.length ? sec('Links', h('div', { class: 'pd-links' }, info.links.map((l) => h('button', {
+    type: 'button', class: 'pd-link', title: l.url, onclick: () => call('shell:open', l.url),
+  }, icon(LINK_ICONS[l.kind] || 'external', 14), h('span', { class: 'ellipsis' }, l.label), icon('external', 12))))) : null;
+
+  const tags = info.tags?.length ? sec('Tags', h('div', { class: 'pd-chips' }, info.tags.map((t) => chip(t)))) : null;
+
+  const creatorsSec = (list) => sec('Creators', h('div', { class: 'pd-people' }, list.map((c) => h(c.url ? 'button' : 'div', {
+    type: c.url ? 'button' : null, class: 'pd-person', title: c.url || null, onclick: c.url ? () => call('shell:open', c.url) : null,
+  }, avatar({ icon: c.avatar, name: c.name }, 'xs'), h('div', { style: { minWidth: 0 } }, h('div', { class: 'ellipsis pd-name' }, c.name), h('div', { class: 'muted small' }, c.role))))));
+
+  const latestSec = (l) => sec('Latest file',
+    h('div', { class: 'pd-latest' },
+      h('div', { class: 'ellipsis pd-name', title: l.name }, l.name || l.versionNumber),
+      h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } },
+        h('span', { class: `badge plain ${l.releaseType === 'release' ? 'good' : l.releaseType === 'beta' ? 'warn' : 'bad'}` }, l.releaseType),
+        h('span', { class: 'muted small' }, [l.gameVersion, ...(l.loaders || [])].join(' · ')),
+        l.date ? h('span', { class: 'muted small' }, whenEl(l.date)) : null)),
+    onViewAll ? h('button', { type: 'button', class: 'btn sm ghost pd-viewall', onclick: onViewAll }, 'View all versions') : null);
+
+  let details = null;
+  const d = info.details;
+  if (d) {
+    const lic = d.license ? (d.license.url
+      ? h('button', { type: 'button', class: 'linklike', title: d.license.url, onclick: () => call('shell:open', d.license.url) }, d.license.label, icon('external', 11))
+      : h('span', { title: d.license.title || null }, d.license.label)) : null;
+    const idEl = d.id ? h('span', { class: 'row', style: { gap: '4px' } }, h('code', { class: 'pd-id' }, d.id), h('button', {
+      type: 'button', class: 'btn ghost icon pd-copy', title: 'Copy project ID',
+      onclick: () => navigator.clipboard.writeText(d.id).then(() => toast('Project ID copied')).catch(() => toast('Couldn\'t copy. Select the ID and press Ctrl+C.', 'error')),
+    }, icon('copy', 12))) : null;
+    details = sec('Details',
+      row('Downloads', Number.isFinite(d.downloads) ? h('span', { title: d.downloads.toLocaleString() }, fmtNum(d.downloads)) : null),
+      row('License', lic), row('Created', d.created ? whenEl(d.created) : null), row('Updated', d.updated ? whenEl(d.updated) : null), row('Project ID', idEl));
+  }
+
+  // Placeholders keep the section order while Modrinth's creators and latest file load.
+  const creatorsSlot = info.creators?.length ? creatorsSec(info.creators) : h('div', { hidden: true });
+  const latestSlot = info.latest ? latestSec(info.latest) : h('div', { hidden: true });
+  const side = h('aside', { class: 'pd-side' }, compat, latestSlot, links, tags, creatorsSlot, details);
+  if (info.extrasPending) {
+    call('browse:projectExtras', site.source, site.id).then((x) => {
+      if (!side.isConnected) return;
+      if (x?.creators?.length) creatorsSlot.replaceWith(creatorsSec(x.creators));
+      if (x?.latest) latestSlot.replaceWith(latestSec(x.latest));
+    }).catch(() => { /* the rest of the panel is still useful */ });
+  }
+  return side;
+}
+
+/** A gallery picture, lazy, with a plain placeholder when it can't load. */
+function galleryPicture(src, alt = '', eager = false) {
+  const img = h('img', { src, alt: alt || '', loading: eager ? 'eager' : 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
+  img.addEventListener('error', () => img.replaceWith(h('div', { class: 'gal-missing' }, icon('file', 20), 'Picture not available')));
+  return img;
+}
+
+function galleryGrid(pics) {
+  return h('div', { class: 'gal-grid' }, pics.map((p, i) => h('button', { type: 'button', class: 'gal-item', title: p.description || p.title || null, onclick: () => openPictureViewer(pics, i) },
+    h('div', { class: 'gal-thumb' }, galleryPicture(p.thumb, p.title)),
+    p.title || p.date ? h('div', { class: 'gal-cap' },
+      p.title ? h('div', { class: 'ellipsis gal-title' }, p.title) : null,
+      p.date ? h('div', { class: 'muted small', title: fmtDayTime(p.date) }, fmtDay(p.date)) : null) : null)));
+}
+
+/** One picture large, arrows (and ←/→) to step through, Esc or a click outside to close. */
+function openPictureViewer(pics, start) {
+  let i = start;
+  const n = pics.length;
+  const stage = h('div', { class: 'lb-stage' });
+  const cap = h('div', { class: 'lb-cap' });
+  const step = (d) => { i = (i + d + n) % n; paint(); };
+  const prev = h('button', { type: 'button', class: 'lb-nav lb-prev', title: 'Previous picture', onclick: () => step(-1) }, icon('arrowLeft', 22));
+  const next = h('button', { type: 'button', class: 'lb-nav lb-next', title: 'Next picture', onclick: () => step(1) }, icon('arrowLeft', 22));
+  const root = h('div', { class: 'lightbox', role: 'dialog', 'aria-label': 'Picture' });
+  const close = () => { window.removeEventListener('keydown', onKey, true); root.remove(); };
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowLeft') step(-1);
+    else if (e.key === 'ArrowRight') step(1);
+    else return;
+    e.preventDefault();
+    e.stopPropagation(); // Esc closes the picture, not the project window under it
+  };
+  function paint() {
+    const p = pics[i];
+    stage.replaceChildren(galleryPicture(p.full, p.title, true));
+    cap.replaceChildren(
+      p.title ? h('div', { class: 'lb-title' }, p.title) : null,
+      p.description && p.description !== p.title ? h('div', { class: 'muted small' }, p.description) : null,
+      h('div', { class: 'muted small' }, `${i + 1} / ${n}${p.date ? ` · ${fmtDay(p.date)}` : ''}`));
+  }
+  root.append(h('button', { type: 'button', class: 'lb-close btn ghost icon', title: 'Close (Esc)', onclick: close }, icon('x')), n > 1 ? prev : null, stage, n > 1 ? next : null, cap);
+  root.addEventListener('mousedown', (e) => { if (e.target === root || e.target === stage) close(); });
+  window.addEventListener('keydown', onKey, true);
+  $('#modal-root').append(root);
+  paint();
+  return { close };
 }

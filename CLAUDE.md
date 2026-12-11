@@ -8,7 +8,7 @@ Junction is an Electron Minecraft launcher that installs mods/modpacks from **bo
 - Leave out empty sections; don't write "(nothing)".
 - Before suggesting a message, check `git log`. If earlier work in this session is
   already committed, write a message for only the uncommitted changes.
-- Follow-ups that don't bump the version reuse the current version in the first line.
+- The first line uses the current version from package.json; until it is released, every commit reuses it.
 
 ## Commands
 
@@ -101,7 +101,7 @@ Data flow for a feature: core function → `handle('x:y', …)` in main.js → `
 
 ## Conventions
 
-- Every change set that ships: bump `version` in package.json (patch: 0.1.7 → 0.1.8) and add/adjust tests.
+- The version in package.json goes up only for a GitHub release (patch: 0.1.7 → 0.1.8), never per change set or fix. While the current version has no GitHub release yet, keep it, even if commits with that number are already pushed. Every change set still adds or adjusts tests.
 - Before saying something is or isn't committed (or which version a change is in), check with `git log` and `git status`. The maintainer commits on his own, so the session's memory is not a reliable source.
 - Commit message format (the maintainer pastes this into GitHub Desktop):
   ```

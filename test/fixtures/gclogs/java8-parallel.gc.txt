@@ -1,0 +1,13 @@
+Java HotSpot(TM) 64-Bit Server VM (25.51-b03) for windows-amd64 JRE (1.8.0_51-b16), built on Jun  8 2015 18:03:07 by "java_re" with MS VC++ 10.0 (VS2010)
+Memory: 4k page, physical 32674904k(15714960k free), swap 47879256k(22079844k free)
+CommandLine flags: -XX:GCLogFileSize=4194304 -XX:InitialHeapSize=8388608 -XX:MaxHeapSize=134217728 -XX:NumberOfGCLogFiles=2 -XX:+PrintGC -XX:+PrintGCDetails -XX:+PrintGCTimeStamps -XX:+UseCompressedClassPointers -XX:+UseCompressedOops -XX:+UseGCLogFileRotation -XX:-UseLargePagesIndividualAllocation -XX:+UseParallelGC 
+0.095: [GC (Allocation Failure) [PSYoungGen: 1536K->496K(2048K)] 1536K->837K(7680K), 0.0007419 secs] [Times: user=0.00 sys=0.00, real=0.00 secs] 
+0.121: [GC (Allocation Failure) [PSYoungGen: 2032K->496K(2048K)] 2373K->1181K(7680K), 0.0005515 secs] [Times: user=0.00 sys=0.00, real=0.00 secs] 
+0.159: [GC (Allocation Failure) [PSYoungGen: 2032K->496K(2048K)] 2717K->1493K(7680K), 0.0005778 secs] [Times: user=0.00 sys=0.00, real=0.00 secs] 
+0.177: [GC (Allocation Failure) [PSYoungGen: 2032K->496K(3584K)] 3029K->1897K(9216K), 0.0003693 secs] [Times: user=0.00 sys=0.00, real=0.00 secs] 
+0.209: [GC (Allocation Failure) [PSYoungGen: 3561K->499K(3584K)] 4962K->2544K(9216K), 0.0004404 secs] [Times: user=0.00 sys=0.00, real=0.00 secs] 
+0.237: [GC (Allocation Failure) [PSYoungGen: 3571K->1290K(7680K)] 5616K->3342K(13312K), 0.0006676 secs] [Times: user=0.00 sys=0.00, real=0.00 secs] 
+0.599: [Full GC (Ergonomics) [PSYoungGen: 3616K->0K(29184K)] [ParOldGen: 50268K->34498K(71168K)] 53885K->34498K(100352K), [Metaspace: 11596K->11596K(1060864K)], 0.0049550 secs] [Times: user=0.00 sys=0.00, real=0.01 secs] 
+0.658: [Full GC (Ergonomics) [PSYoungGen: 3744K->0K(29184K)] [ParOldGen: 63050K->28294K(69632K)] 66795K->28294K(98816K), [Metaspace: 11596K->11596K(1060864K)], 0.0042205 secs] [Times: user=0.00 sys=0.00, real=0.01 secs] 
+0.707: [Full GC (Ergonomics) [PSYoungGen: 7393K->0K(29184K)] [ParOldGen: 63818K->32775K(76800K)] 71212K->32775K(105984K), [Metaspace: 11596K->11596K(1060864K)], 0.0041841 secs] [Times: user=0.00 sys=0.00, real=0.01 secs] 
+4.398: [Full GC (System.gc()) [PSYoungGen: 2752K->0K(29184K)] [ParOldGen: 57607K->21758K(76800K)] 60360K->21758K(105984K), [Metaspace: 11637K->11637K(1060864K)], 0.0057284 secs] [Times: user=0.00 sys=0.00, real=0.01 secs] 

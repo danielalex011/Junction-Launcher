@@ -1,0 +1,14 @@
+[0.013s][info][gc] Using The Z Garbage Collector
+[0.193s][info][gc] GC(0) Major Collection (Warmup)
+[0.219s][info][gc] GC(0) Major Collection (Warmup) 26M(10%)->24M(9%) 0.027s
+[0.374s][info][gc] GC(1) Major Collection (Warmup)
+[0.408s][info][gc] GC(1) Major Collection (Warmup) 52M(20%)->28M(11%) 0.034s
+[0.424s][info][gc] GC(2) Major Collection (System.gc())
+[0.456s][info][gc] GC(2) Major Collection (System.gc()) 30M(12%)->14M(5%) 0.031s
+[0.464s][info][gc] GC(3) Major Collection (Warmup)
+[4.337s][info][gc] GC(173) Major Collection (System.gc())
+[4.364s][info][gc] GC(173) Major Collection (System.gc()) 178M(70%)->40M(16%) 0.027s
+[4.368s][info][gc] GC(174) Major Collection (System.gc())
+[4.394s][info][gc] GC(174) Major Collection (System.gc()) 170M(66%)->34M(13%) 0.026s
+[4.398s][info][gc] GC(175) Major Collection (System.gc())
+[4.425s][info][gc] GC(175) Major Collection (System.gc()) 164M(64%)->48M(19%) 0.026s

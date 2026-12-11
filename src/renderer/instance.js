@@ -276,10 +276,13 @@ async function renderInstSettings(inst, root) {
       memMode === 'recommended' && rec ? h('div', { class: 'mem-rec' },
         h('div', null, rec.reason),
         h('div', { class: 'hint' }, rec.label),
-        rec.pcShort ? h('div', { class: 'mem-hint' }, 'This PC has less memory than the pack asks for. It may run badly.') : null,
+        rec.pcShort ? h('div', { class: 'mem-hint' }, rec.source === 'measured' && rec.measured?.more
+          ? 'The game ran short of memory and this PC can\'t give it more. Close other programs while playing, or use fewer or lighter mods.'
+          : 'This PC has less memory than the pack asks for. It may run badly.') : null,
         rec.guideUrl ? h('a', { href: rec.guideUrl, onclick: (e) => { e.preventDefault(); call('shell:open', rec.guideUrl).catch(() => {}); } }, "Pack's memory guide") : null) : null,
       memMode === 'recommended' && !rec ? h('div', { class: 'hint' }, 'No recommendation for this instance. The global default is used.') : null,
-      memMode === 'default' ? h('div', { class: 'hint' }, `Uses the default from Settings (${JunctionMemory.gbText(s.memoryMax)}).`) : null);
+      memMode === 'default' ? h('div', { class: 'hint' }, `Uses the default from Settings (${JunctionMemory.gbText(s.memoryMax)}).`) : null,
+      memMode !== 'recommended' && info?.hint ? h('div', { class: 'mem-hint' }, info.hint) : null);
   }
   drawMemMode();
   const javaInfo = await call('inst:presets', inst.id).catch(() => ({ major: 0, presets: [] }));

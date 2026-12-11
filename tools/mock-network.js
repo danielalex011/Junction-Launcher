@@ -228,6 +228,36 @@ const twinCf = () => ({
   links: { websiteUrl: 'https://www.curseforge.com/minecraft/modpacks/twin-pack' }, latestFilesIndexes: [{ gameVersion: '26.2', fileId: 5, modLoader: 6 }],
 });
 
+// ---- Sodium's project window, filled in on both sites: info panel, gallery (one picture that fails to load), a YouTube embed.
+const pic = (hue) => `data:image/png;base64,${makePng(192, 108, (x, y) => { const k = 0.55 + 0.45 * Math.sin((x + y * 1.7) / 23 + hue); return [Math.round(60 + 150 * k * ((hue % 3) / 2)), Math.round(70 + 120 * k), Math.round(110 + 120 * (1 - k)), 255]; }).toString('base64')}`;
+const SODIUM_BODY = '## Sodium\n\nA rendering engine that makes the game much faster.\n\n<iframe width="560" height="315" src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ" frameborder="0" allowfullscreen></iframe>\n\n- Faster chunk rendering\n- Smoother frame times\n\n<iframe src="https://example.com/benchmarks"></iframe>\n';
+const SODIUM_GALLERY = [['Chunk rendering', 'Far render distance at 200+ FPS', 3, 400], ['Before and after', null, 1, 380], ['Settings screen', 'The video settings, sorted into pages', 5, 360], ['Shaders with Iris', null, 7, 120], ['Broken picture', 'This one fails to load on purpose', 0, 90]];
+const sodiumMr = () => ({
+  id: 'AANobbMI', slug: 'sodium', title: 'Sodium', project_type: 'mod', team: 'team-AANobbMI', organization: 'caffeine', icon_url: null, description: 'Rendering optimization mod.', body: SODIUM_BODY,
+  downloads: 98123456, followers: 31000, published: daysAgo(1700), updated: daysAgo(9), categories: ['optimization', 'fabric'], additional_categories: ['utility'],
+  loaders: ['fabric', 'neoforge', 'quilt'], environment: ['client_only'], client_side: 'required', server_side: 'unsupported',
+  game_versions: ['1.16.2', '1.16.3', '1.16.4', '1.16.5', '1.17', '1.17.1', '1.18', '1.18.1', '1.18.2', '1.19', '1.19.1', '1.19.2', '1.19.3', '1.19.4', '1.20', '1.20.1', '1.20.2', '1.20.4', '1.21', '1.21.1', '26.1', '26.1.1', '26.1.2', '26.2'],
+  license: { id: 'LicenseRef-Polyform-Shield-1.0.0', name: 'Polyform Shield License 1.0.0', url: 'https://github.com/CaffeineMC/sodium/blob/dev/LICENSE.md' },
+  issues_url: 'https://github.com/CaffeineMC/sodium/issues', source_url: 'https://github.com/CaffeineMC/sodium', wiki_url: 'https://github.com/CaffeineMC/sodium/wiki', discord_url: 'https://caffeinemc.net/discord',
+  donation_urls: [{ id: 'ko-fi', platform: 'Ko-fi', url: 'https://ko-fi.com/jellysquid_' }],
+  gallery: SODIUM_GALLERY.map(([title, description, hue, days], i) => ({ url: i === 4 ? 'https://cdn.modrinth.com/data/AANobbMI/images/missing_350.webp' : pic(hue), raw_url: i === 4 ? 'https://cdn.modrinth.com/data/AANobbMI/images/missing.png' : pic(hue), title, description, created: daysAgo(days), featured: i === 0, ordering: i })),
+});
+const sodiumMembers = () => [
+  { team_id: 'team-AANobbMI', role: 'Lead developer', is_owner: false, ordering: 1, user: { username: 'jellysquid3', avatar_url: pic(2) } },
+  { team_id: 'team-AANobbMI', role: 'Developer', is_owner: false, ordering: 2, user: { username: 'IMS212', avatar_url: pic(4) } },
+];
+const sodiumOrg = () => ({ id: 'caffeine', slug: 'caffeinemc', name: 'CaffeineMC', icon_url: pic(6), members: [] });
+const sodiumCf = () => ({
+  ...cf(394468, 'sodium', 'Sodium', 'jellysquid3_', 'Rendering engine.', 41e6, ['Performance', 'Utility & QoL']), dateCreated: daysAgo(1500), dateReleased: daysAgo(4),
+  links: { websiteUrl: 'https://www.curseforge.com/minecraft/mc-mods/sodium', issuesUrl: 'https://github.com/CaffeineMC/sodium/issues', sourceUrl: 'https://github.com/CaffeineMC/sodium', wikiUrl: null },
+  socialLinks: [{ type: 2, url: 'https://discord.gg/caffeinemc' }, { type: 3, url: 'https://caffeinemc.net' }, { type: 13, url: 'https://github.com/CaffeineMC/sodium' }, { type: 7, url: 'https://www.patreon.com/caffeinemc' }],
+  licenseType: 'Custom License',
+  authors: [{ id: 1, name: 'jellysquid3_', url: 'https://www.curseforge.com/members/jellysquid3_', avatarUrl: pic(2) }, { id: 2, name: 'IMS212', url: 'https://www.curseforge.com/members/ims212', avatarUrl: null }],
+  screenshots: SODIUM_GALLERY.slice(0, 3).map(([title, description, hue], i) => ({ id: i, modId: 394468, title, description, thumbnailUrl: pic(hue), url: pic(hue) })),
+  latestFilesIndexes: [{ gameVersion: '26.1.2', fileId: 9, filename: 'sodium-fabric-0.9.7.jar', releaseType: 1, modLoader: 4 }, { gameVersion: '26.1.1', fileId: 8, filename: 'sodium-fabric-0.9.6.jar', releaseType: 2, modLoader: 4 }, { gameVersion: '1.21.1', fileId: 4, filename: 'sodium-fabric-0.6.0.jar', releaseType: 1, modLoader: 4 }],
+  latestFiles: [{ id: 9, displayName: 'sodium-fabric-0.9.7', fileName: 'sodium-fabric-0.9.7.jar', fileDate: daysAgo(4), releaseType: 1, gameVersions: ['26.1.2', 'Fabric'] }],
+});
+
 const TEAM_OWNERS = { 'team-AANobbMI': 'jellysquid3', 'team-gvQqBUqZ': 'jellysquid3', 'team-YL57xq9U': 'coderbot', 'team-uCdwusMi': 'jeseibel', 'team-OLDTW': 'tweakmaster', 'team-BCAVE': 'YUNGNICKYOUNG', 'team-ZOOMR': 'isXander', 'team-lantern': 'LanternTeam' };
 
 module.exports = async (url, opts = {}) => {
@@ -271,7 +301,14 @@ module.exports = async (url, opts = {}) => {
   if (url === 'https://mediafilez.forgecdn.net/files/9/sodium.jar') return new Response(jarFor('394468'));
   if (/api\.curseforge\.com\/v1\/mods\/777001\/description/.test(url)) return json({ data: '<p>The same pack on both sites.</p>' });
   if (/api\.curseforge\.com\/v1\/mods\/777001$/.test(url)) return json({ data: twinCf() });
-  if (/api\.curseforge\.com\/v1\/mods\/394468\/description/.test(url)) return json({ data: '<p>Rendering engine.</p>' });
+  if (/api\.curseforge\.com\/v1\/mods\/394468\/description/.test(url)) return json({ data: '<p>Rendering engine.</p><p><iframe allowfullscreen="allowfullscreen" src="https://www.youtube.com/embed/dQw4w9WgXcQ?wmode=transparent" height="358" width="638"></iframe></p><p>Made by CaffeineMC.</p>' });
+  if (/api\.curseforge\.com\/v1\/mods\/394468$/.test(url)) return json({ data: sodiumCf() });
+  if (url === 'https://api.modrinth.com/v2/project/AANobbMI') return json(sodiumMr());
+  if (url === 'https://api.modrinth.com/v2/project/AANobbMI/members') return json(sodiumMembers());
+  if (url === 'https://api.modrinth.com/v3/project/AANobbMI/organization') return json(sodiumOrg());
+  const members = url.match(/^https:\/\/api\.modrinth\.com\/v2\/project\/([^/]+)\/members$/);
+  if (members) { const owner = TEAM_OWNERS[`team-${decodeURIComponent(members[1])}`]; return json(owner ? [{ role: 'Owner', is_owner: true, ordering: 0, user: { username: owner, avatar_url: null } }] : []); }
+  if (/^https:\/\/api\.modrinth\.com\/v3\/project\/[^/]+\/organization$/.test(url)) return new Response(JSON.stringify({ error: 'not_found' }), { status: 404, headers: { 'content-type': 'application/json' } });
   // Browse categories (a short, realistic slice of what the two sites list)
   if (url === 'https://api.modrinth.com/v2/tag/category') {
     return json([

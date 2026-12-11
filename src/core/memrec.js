@@ -1,6 +1,7 @@
 'use strict';
 // Memory recommendations per instance. Reads the pack author's own limits from files only (never runs anything from the pack),
-// falls back to Junction's estimate from the mod count, and keeps the result inside what this PC can spare.
+// measures what the game really used (gclog.js) once it has two sessions, before that estimates from the size of the mods,
+// and keeps the result inside the pack's own range and what this PC can spare.
 //
 // Formats:
 //  - Memory Settings mod: config/memorysettings.json (checked against a real Prominence II install): minimumClient / maximumClient
@@ -115,20 +116,102 @@ async function readPackMemory(gameDir, inst = null) {
   return null;
 }
 
-/** The most this PC can give: at least 4 GB stays free for Windows, never over 75%, and 5 GB at most on an 8 GB PC. */
+/**
+ * The most this PC can give: at least 4 GB stays free for Windows and everything else, and never over 75 %.
+ * 8 GB PC -> 4 GB, 12 GB -> 8 GB, 16 GB -> 12 GB, 32 GB -> 24 GB. (Up to 16 GB the 4 GB rule is the one that applies.)
+ */
 function pcCap(totalMB) {
   const t = Number(totalMB) || 0;
   if (!t) return 8 * GB;
-  let cap = Math.min(t * 0.75, t - 4 * GB);
-  if (t <= 8.5 * GB) cap = Math.min(cap, 5 * GB);
+  const cap = Math.min(t * 0.75, t - 4 * GB);
   return Math.max(2 * GB, Math.floor(cap / STEP) * STEP);
 }
 
-/** Junction's own estimate from what is installed. */
-function estimateMB({ mods = 0, shaders = 0, resourcePacks = 0 }) {
-  let mb = mods <= 0 ? 3 * GB : mods <= 50 ? 4 * GB : mods <= 150 ? 6 * GB : mods <= 300 ? 8 * GB : 9 * GB;
-  if (shaders > 0 || resourcePacks >= 5) mb += GB;
+/**
+ * Junction's first guess, before anything was measured. The size of the mod jars says more than their count: a 50 KB library
+ * and an 80 MB content mod are both "one mod", but only the second fills memory with blocks, models and textures.
+ * Thresholds from real installs (Dec 2026): Fabulously Optimized ~180 MB of jars runs well on 4 GB; packs of 750–1000 MB
+ * (ATM11, Arcadia Shadowfall, Fantasy RPG) ask for about 8 GB; Prominence II (~1.25 GB) and ATM10 (~1.4 GB) for 10 GB or more.
+ *   no mods -> 3 GB, < 200 MB -> 4 GB, < 500 MB -> 6 GB, < 1000 MB -> 8 GB, < 1500 MB -> 10 GB, more -> 12 GB.
+ * Shader packs add 1 GB. High-resolution resource packs in use add 1 GB at 128x and 2 GB at 256x or more (bigger texture atlases).
+ * Without jar sizes, the mod count is the fallback: <= 50 -> 4 GB, <= 150 -> 6 GB, <= 300 -> 8 GB, more -> 9 GB.
+ */
+function estimateMB({ mods = 0, jarMB = null, shaders = 0, hiResPx = 0 }) {
+  let mb;
+  if (Number.isFinite(jarMB) && jarMB >= 0 && mods > 0) {
+    mb = jarMB < 200 ? 4 * GB : jarMB < 500 ? 6 * GB : jarMB < 1000 ? 8 * GB : jarMB < 1500 ? 10 * GB : 12 * GB;
+  } else {
+    mb = mods <= 0 ? 3 * GB : mods <= 50 ? 4 * GB : mods <= 150 ? 6 * GB : mods <= 300 ? 8 * GB : 9 * GB;
+  }
+  if (shaders > 0) mb += GB;
+  if (hiResPx >= 256) mb += 2 * GB;
+  else if (hiResPx >= 128) mb += GB;
   return mb;
+}
+
+/** "Faithful 128x.zip" -> 128; a big pack without a size in its name counts by its size. 0 = ordinary. */
+function packResolution(name, bytes = 0) {
+  const m = /(?:^|[^\d])(\d{2,4})\s*x(?:\d{2,4})?(?![a-z])/i.exec(String(name));
+  const byName = m ? Number(m[1]) : 0;
+  const bySize = bytes >= 400 * 1024 * 1024 ? 256 : bytes >= 150 * 1024 * 1024 ? 128 : 0;
+  return Math.max(byName >= 16 && byName <= 4096 ? byName : 0, bySize);
+}
+
+/** What is installed, for the estimate: { mods, jarMB, shaders, hiResPx }. Reads names and sizes only. */
+async function scanInstance(gameDir) {
+  const list = async (dir) => fs.promises.readdir(path.join(gameDir, dir), { withFileTypes: true }).catch(() => []);
+  const size = async (dir, n) => (await fs.promises.stat(path.join(gameDir, dir, n)).catch(() => null))?.size || 0;
+  const jars = (await list('mods')).filter((e) => e.isFile() && /\.jar$/i.test(e.name)); // turned-off mods end in .disabled
+  let bytes = 0;
+  for (const j of jars) bytes += await size('mods', j.name);
+  const shaders = (await list('shaderpacks')).filter((e) => !/\.txt$/i.test(e.name)).length;
+  // Only the resource packs that are turned on count: options.txt says resourcePacks:["vanilla","file/Pack 128x.zip"]
+  let active = null;
+  const opts = await readText(path.join(gameDir, 'options.txt'));
+  const line = opts && /^resourcePacks:(.*)$/m.exec(opts);
+  if (line) { try { active = JSON.parse(line[1]).filter((p) => String(p).startsWith('file/')).map((p) => String(p).slice(5)); } catch { /* odd line: treat as none */ } }
+  let hiResPx = 0;
+  for (const name of active || []) hiResPx = Math.max(hiResPx, packResolution(name, await size('resourcepacks', name)));
+  return { mods: jars.length, jarMB: Math.round(bytes / 1048576), shaders, hiResPx };
+}
+
+const HEADROOM = 1.3;
+const NEED_SESSIONS = 2;
+
+/** How many sessions count toward the measurement so far (same rules as measuredNeed), at most NEED_SESSIONS. */
+function sessionsMeasured(sessions, { jarMB = null } = {}) {
+  const fits = (s) => !(Number.isFinite(jarMB) && Number.isFinite(s.jarMB) && jarMB > 0 && Math.abs(s.jarMB - jarMB) > Math.max(50, jarMB * 0.25));
+  return Math.min(NEED_SESSIONS, (Array.isArray(sessions) ? sessions : []).filter((s) => fits(s) && Number(s.peakMB) > 0).length);
+}
+
+/** What the estimate is based on, in one short phrase: "1.1 GB of mods, shaders", "345 mods", "vanilla, a 128x resource pack". */
+function estimateBasis({ mods = 0, jarMB = null, shaders = 0, hiResPx = 0 }) {
+  const size = (mb) => (mb >= 1000 ? `${(mb / 1024).toFixed(1).replace(/\.0$/, '')} GB` : `${Math.max(1, Math.round(mb))} MB`);
+  const main = mods <= 0 ? 'vanilla' : Number.isFinite(jarMB) && jarMB >= 0 ? `${size(jarMB)} of mods` : `${mods} mod${mods === 1 ? '' : 's'}`;
+  return [main, shaders > 0 ? 'shaders' : null, hiResPx >= 128 ? `a ${hiResPx}x resource pack` : null].filter(Boolean).join(', ');
+}
+const ceilStep = (mb) => Math.ceil(mb / STEP) * STEP;
+
+/**
+ * From the last sessions' GC logs (gclog.js): what the game needed, plus about 30 % room. null until two sessions were measured.
+ * Sessions from before a big change in the mods (jar size off by more than a quarter) are left out.
+ * @returns {null | { mb, sessions, needMB, more: boolean, less: boolean }}
+ */
+function measuredNeed(sessions, { jarMB = null } = {}) {
+  const fits = (s) => !(Number.isFinite(jarMB) && Number.isFinite(s.jarMB) && jarMB > 0 && Math.abs(s.jarMB - jarMB) > Math.max(50, jarMB * 0.25));
+  const recent = (Array.isArray(sessions) ? sessions : []).filter(fits);
+  const measured = recent.filter((s) => Number(s.peakMB) > 0);
+  if (measured.length < NEED_SESSIONS) return null;
+  const needMB = Math.max(...measured.map((s) => s.peakMB));
+  let mb = ceilStep(needMB * HEADROOM);
+  // Ran out, or the heap was nearly full after cleaning up, or collections never stopped: more than it had.
+  const more = recent.some((s) => s.oom || s.thrashing || (s.peakMB && s.xmxMB && s.peakMB >= s.xmxMB * 0.9));
+  if (more) {
+    const had = Math.max(...recent.map((s) => Number(s.xmxMB) || 0));
+    mb = Math.max(mb, ceilStep(had * 1.25), had + GB);
+  }
+  const less = !more && measured.every((s) => s.xmxMB && s.peakMB <= s.xmxMB / 2);
+  return { mb: Math.max(2 * GB, mb), sessions: measured.length, needMB, more, less };
 }
 
 /**
@@ -136,10 +219,32 @@ function estimateMB({ mods = 0, shaders = 0, resourcePacks = 0 }) {
  * @returns {{ mb: number, source: 'pack'|'estimate', label: string, reason: string, minMB: number|null, maxMB: number|null,
  *             guideUrl: string|null, warningsOff: boolean, pcShort: boolean, cap: number }}
  */
-function recommend({ pack = null, mods = 0, shaders = 0, resourcePacks = 0, totalMB, name = 'This pack' }) {
+function recommend({ pack = null, mods = 0, jarMB = null, shaders = 0, hiResPx = 0, sessions = null, totalMB, name = 'This pack' }) {
   const cap = pcCap(totalMB);
   const pc = totalMB ? ` · your PC has ${pcText(totalMB)}` : '';
   const hasRange = pack && (pack.minMB || pack.maxMB || pack.recommendedMB || pack.table?.length);
+  const m = measuredNeed(sessions, { jarMB });
+  // Until two sessions are measured, the source line says how far along that is.
+  const progressText = m ? null : `${sessionsMeasured(sessions, { jarMB })} of ${NEED_SESSIONS} sessions measured`;
+  const progress = progressText ? ` · ${progressText}` : '';
+  if (m) {
+    // What the game really used comes first; the pack's own range and the PC still set the limits.
+    const lo = hasRange ? pack.minMB || 0 : 0;
+    const hi = hasRange ? pack.maxMB || Infinity : Infinity;
+    let mb = Math.min(Math.max(m.mb, lo ? ceilStep(lo) : 0), hi, cap);
+    mb = Math.floor(mb / STEP) * STEP; // the pack's maximum is not always a whole step
+    const pcShort = Boolean((lo && cap < lo) || (m.more && cap < m.mb));
+    const bits = [`Recommended ${gbText(mb)}`, `used up to ${gbText(m.needMB)} after cleanup, plus room to spare`];
+    if (m.more) bits.push(pcShort ? 'it ran short of memory, and this PC can\'t give more' : 'it ran short of memory, so more');
+    else if (m.less) bits.push('it never used more than half of what it had, so less');
+    if (hasRange && pack.maxMB) bits.push(`${name} allows up to ${gbText(pack.maxMB)}`);
+    if (lo) bits.push(`needs at least ${gbText(lo)}`);
+    return {
+      mb, source: 'measured', label: `Measured from your last ${m.sessions} sessions`, basis: `Measured from your last ${m.sessions} sessions`, progress: null, reason: bits.join(' · ') + pc,
+      minMB: hasRange ? pack.minMB || null : null, maxMB: hasRange ? pack.maxMB || null : null, guideUrl: hasRange ? pack.guideUrl || null : null,
+      warningsOff: Boolean(hasRange && pack.warningsOff), pcShort, cap, packRange: Boolean(hasRange), measured: m,
+    };
+  }
   if (hasRange) {
     const fromTable = tableRecommend(pack.table, totalMB);
     let want = fromTable || pack.recommendedMB || pack.minMB || pack.maxMB;
@@ -154,15 +259,17 @@ function recommend({ pack = null, mods = 0, shaders = 0, resourcePacks = 0, tota
     if (pack.maxMB) bits.push(`${name} allows up to ${gbText(pack.maxMB)}`);
     if (lo) bits.push(`needs at least ${gbText(lo)}`);
     return {
-      mb, source: 'pack', label: "From the pack's settings", reason: bits.join(' · ') + pc,
+      mb, source: 'pack', label: `From the pack's settings${progress}`, basis: "From the pack's settings", progress: progressText, reason: bits.join(' · ') + pc,
       minMB: pack.minMB || null, maxMB: pack.maxMB || null, guideUrl: pack.guideUrl || null, warningsOff: Boolean(pack.warningsOff), pcShort, cap,
     };
   }
-  const base = estimateMB({ mods, shaders, resourcePacks });
-  const mb = Math.min(base, cap, 10 * GB);
-  const what = mods > 0 ? `${mods} mod${mods === 1 ? '' : 's'}` : 'vanilla';
+  const base = estimateMB({ mods, jarMB, shaders, hiResPx });
+  const mb = Math.min(base, cap, 12 * GB);
+  // The same phrase in the source line (instance settings, Settings → Memory) and the reason, so both say what the number is from.
+  const source = `Junction's estimate (${estimateBasis({ mods, jarMB, shaders, hiResPx })})`;
   return {
-    mb, source: 'estimate', label: `Junction's estimate (${what})`, reason: `Recommended ${gbText(mb)} · Junction's estimate from ${what}${pc}`,
+    mb, source: 'estimate', label: `${source}${progress}`, basis: source, progress: progressText,
+    reason: `Recommended ${gbText(mb)}${pc}`, // the source line under it (label) says what it's from, as for a pack
     minMB: null, maxMB: null, guideUrl: null, warningsOff: false, pcShort: false, cap,
   };
 }
@@ -187,7 +294,7 @@ function effectiveMB(inst, rec, defaultMB) {
  * @returns {null | { mb: number, problem: 'high'|'low', limitMB: number, recommendedMB: number }}
  */
 function checkAllocation(inst, rec, defaultMB) {
-  if (!rec || rec.source !== 'pack' || rec.warningsOff || inst?.memoryWarnOff) return null;
+  if (!rec || !(rec.source === 'pack' || rec.packRange) || rec.warningsOff || inst?.memoryWarnOff) return null;
   const mb = effectiveMB(inst, rec, defaultMB);
   if (rec.maxMB && mb > rec.maxMB) return { mb, problem: 'high', limitMB: rec.maxMB, recommendedMB: rec.mb };
   if (rec.minMB && mb < rec.minMB) return { mb, problem: 'low', limitMB: rec.minMB, recommendedMB: rec.mb };
@@ -220,6 +327,6 @@ function checkPreset(presetId, javaMajor) {
 }
 
 module.exports = {
-  readPackMemory, parseMemorySettings, parseMemoryTester, parseConfigChecker, tableRecommend, pcCap, estimateMB, recommend,
+  readPackMemory, parseMemorySettings, parseMemoryTester, parseConfigChecker, tableRecommend, pcCap, estimateMB, recommend, scanInstance, packResolution, measuredNeed, sessionsMeasured, estimateBasis,
   memoryMode, effectiveMB, checkAllocation, presetsFor, checkPreset, JVM_PRESETS, gbText, pcText,
 };
