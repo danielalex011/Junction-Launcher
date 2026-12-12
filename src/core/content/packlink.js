@@ -69,14 +69,15 @@ function fileKey(f) {
  * A pack version as a plain list:
  *   { format, name, versionName, mcVersion, loader,
  *     files: [{ rel, type, sha1, sha512, size, urls, source, projectId, versionId, title, override, blocked }],
- *     config: [{ rel, sha1 }] }   // override files that are not mods / resource packs / shaders / data packs
+ *     config: [{ rel, sha1 }],    // override files that are not mods / resource packs / shaders / data packs
+ *     gone: [sentence] }          // CurseForge files the manifest names that no longer exist
  * CurseForge manifests need the API (file names and hashes are not in the zip): pass `resolveCurseForge`.
  */
 async function readPackArchive(zipPath, { resolveCurseForge } = {}) {
   const zip = new AdmZip(zipPath);
   const fmt = detectPackFormat(zip);
   if (!fmt) throw new Error('The downloaded file is not a modpack.');
-  const out = { format: fmt, files: [], config: [] };
+  const out = { format: fmt, files: [], config: [], gone: [] };
   const seenOverride = new Map();
   const addOverrides = (prefixes) => {
     for (const prefix of prefixes) {
@@ -113,7 +114,8 @@ async function readPackArchive(zipPath, { resolveCurseForge } = {}) {
     Object.assign(out, { name: manifest.name, versionName: manifest.version, mcVersion: manifest.minecraft?.version, loader: le ? parseLoaderId(le.id) || { type: 'vanilla' } : { type: 'vanilla' } });
     if ((manifest.files || []).some((f) => f.required !== false)) {
       if (!resolveCurseForge) throw new Error('Reading a CurseForge pack needs the CurseForge API.');
-      const { jobs, blocked } = await resolveCurseForge(manifest);
+      const { jobs, blocked, warnings = [] } = await resolveCurseForge(manifest);
+      out.gone = warnings;
       for (const j of [...jobs, ...blocked]) {
         out.files.push({
           rel: j.rel, type: contentType(j.rel) || j.type, sha1: j.sha1, size: j.size, urls: j.url ? [j.url] : [],

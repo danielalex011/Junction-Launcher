@@ -11,6 +11,7 @@ const { Instances } = require('../src/core/instances');
 const { createSources } = require('../src/core/sources');
 const { ContentManager } = require('../src/core/content/manager');
 const { Modpacks } = require('../src/core/content/modpacks');
+const { Templates } = require('../src/core/content/templates');
 const { PackLink } = require('../src/core/content/packlink');
 const { BlockedWatcher, matchesExpected, isNameOf } = require('../src/core/content/blocked');
 const { curseFingerprint } = require('../src/core/sources/fingerprint');
@@ -92,6 +93,29 @@ function fakeCurseForge() {
   ];
   return { routes, zips, jars, asked };
 }
+
+test('a template from a CurseForge pack: a blocked zip is asked for, never fetched; a blocked mod is still in the list', async () => {
+  const api = fakeCurseForge();
+  const ctx = await makeCtx(api.routes, { cfKey: 'k' });
+  const instances = new Instances(ctx);
+  const sources = createSources(ctx);
+  const content = new ContentManager(ctx, instances, sources);
+  const modpacks = new Modpacks(ctx, instances, content, sources);
+  const packs = new PackLink(ctx, instances, content, modpacks, sources);
+  const templates = new Templates(ctx, instances, content);
+  const ref = { source: 'curseforge', projectId: '900', versionId: '902' };
+  await assert.rejects(templates.packRecipe(ref, packs), { code: 'PACK_BLOCKED' });
+  assert.deepEqual(api.asked, [], 'no download address was made up');
+  const { need } = await modpacks.resolveManual(ref, tmpDir());
+  await modpacks.acceptPackZip(need, write(tmpDir(), 'Pack-2.0.zip', api.zips[902]));
+  const recipe = await templates.packRecipe(ref, packs);
+  assert.deepEqual(recipe.mods.map((m) => [m.source, m.projectId]).sort(), [['curseforge', '12'], ['curseforge', '13']]);
+  assert.deepEqual([recipe.name, recipe.mcVersion, recipe.loader.type], ['Shadow Pack', '1.21.1', 'neoforge']);
+  assert.deepEqual(api.asked, [], 'none of the mods were downloaded');
+  const t = await templates.saveList(recipe, { name: 'From Shadow' });
+  assert.equal(t.counts.mod, 2);
+  assert.deepEqual(await instances.list(), []);
+});
 
 test('updating to a pack zip with no downloadUrl: nothing is touched until the right download is there, then the normal update runs', async () => {
   const api = fakeCurseForge();

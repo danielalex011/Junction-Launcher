@@ -950,6 +950,18 @@ function registerIpc() {
   });
   handle('template:list', async () => templates.list());
   handle('template:save', async (instId, opts) => templates.save(instId, opts || {}));
+  // "New template…" in the New instance window: a modpack's mod list is read first (nothing saved, so Back still means nothing happened),
+  // then saved like a hand-picked list.
+  handle('template:readPack', async (ref) => {
+    const r = cleanRef(ref);
+    if (!['modrinth', 'curseforge'].includes(r.source)) throw new Error('That pack is not from Modrinth or CurseForge.');
+    const zip = await manualPack(r);
+    if (zip.ask) return zip.ask;
+    const recipe = await ctx.tasks.run(`Reading the mod list of ${r.name || 'the modpack'}`, () => templates.packRecipe(r, packlink), { kind: 'other', icon: 'pack' });
+    return { recipe, usedDownload: zip.used };
+  });
+  handle('template:checkMods', async (mods, target) => templates.checkMods(Array.isArray(mods) ? mods : [], target || {}));
+  handle('template:saveList', async (recipe, opts) => templates.saveList(recipe || {}, opts || {}));
   handle('template:rename', async (id, name) => templates.rename(id, name));
   handle('template:delete', async (id) => templates.remove(id));
   handle('template:plan', async (id, target) => templates.plan(id, target || {})); // target: { mcVersion, loader } for a new instance, or { instanceId } for an existing one

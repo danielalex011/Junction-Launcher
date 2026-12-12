@@ -12,26 +12,35 @@ function tplCountText(c) {
   return parts.join(', ') || 'nothing from Modrinth or CurseForge';
 }
 
-function saveTemplateDialog(inst) {
-  const name = h('input', { type: 'text', value: inst.name, 'aria-label': 'Template name' });
+/** The "Also save" boxes when an instance becomes a template: { el, value() }. */
+function tplIncludeBoxes() {
   const box = (label, checked = false) => { const i = h('input', { type: 'checkbox', checked }); return { i, el: h('label', { class: 'check' }, i, label) }; };
   const configs = box('Config files (the config folder)');
   const options = box('Game options (options.txt: keybinds and video settings)');
   const packs = box('Resource packs');
   const shaders = box('Shaders');
+  return {
+    el: h('div', { class: 'field' }, h('span', { class: 'small muted', style: { fontWeight: 600 } }, 'Also save'),
+      h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } }, configs.el, options.el, packs.el, shaders.el)),
+    value: () => ({ configs: configs.i.checked, options: options.i.checked, resourcepacks: packs.i.checked, shaders: shaders.i.checked }),
+  };
+}
+
+function saveTemplateDialog(inst) {
+  const name = h('input', { type: 'text', value: inst.name, 'aria-label': 'Template name' });
+  const also = tplIncludeBoxes();
   modal({
     title: 'Save as template',
     body: [
       h('p', { style: { margin: 0, lineHeight: 1.5, color: 'var(--muted)' } }, 'A template remembers which mods this instance uses (as Modrinth and CurseForge projects, not as files), so you can build a new instance from it for any Minecraft version or loader.'),
       h('label', { class: 'field' }, 'Template name', name),
-      h('div', { class: 'field' }, h('span', { class: 'small muted', style: { fontWeight: 600 } }, 'Also save'),
-        h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } }, configs.el, options.el, packs.el, shaders.el)),
+      also.el,
       h('div', { class: 'hint' }, 'Files that did not come from Modrinth or CurseForge cannot be rebuilt. They are listed after saving and left out.'),
     ],
     actions: [
       { label: 'Cancel', class: 'ghost' },
       { label: 'Save template', class: 'primary', icon: 'check', onClick: async () => {
-        const t = await call('template:save', inst.id, { name: name.value.trim(), include: { configs: configs.i.checked, options: options.i.checked, resourcepacks: packs.i.checked, shaders: shaders.i.checked } });
+        const t = await call('template:save', inst.id, { name: name.value.trim(), include: also.value() });
         toast(`Saved template “${t.name}”: ${tplCountText(t.counts)}`, 'good');
         if (t.skipped.length) setTimeout(() => tplSkippedDialog(t), 0);
       } },
@@ -55,7 +64,7 @@ function tplSkippedDialog(t) {
 function templatesSection() {
   const listBox = h('div', { class: 'list' });
   const section = h('div', { class: 'section', id: 'templates' }, h('h3', null, 'Instance templates'),
-    h('p', null, 'Save an instance as a template from its ⋯ menu, then start a new instance from it.'), listBox);
+    h('p', null, 'Save an instance as a template from its ⋯ menu, or make one in New instance → Template, then start a new instance from it.'), listBox);
   const draw = async () => {
     let list;
     try { list = await call('template:list'); } catch (e) { listBox.replaceChildren(h('div', { class: 'hint' }, e.message)); return; }
@@ -193,7 +202,7 @@ function templateInstall(inst, plan, chosen, templateId) {
 async function addTemplateDialog(inst) {
   let list;
   try { list = await call('template:list'); } catch (e) { toast(e.message, 'error'); return; }
-  if (!list.length) { toast('No templates yet. Open an instance, then ⋯ → Save as template.'); return; }
+  if (!list.length) { toast('No templates yet. Make one in New instance → Template, or open an instance, then ⋯ → Save as template.'); return; }
   let templateId = list[0].id;
   modal({
     title: `Add mods from a template to ${inst.name}`,
@@ -246,34 +255,20 @@ function pickModpackDialog() {
     let done = false;
     const finish = (v) => { done = true; m.close(); resolve(v); };
     const installedBox = h('div', { class: 'list', style: { maxHeight: '180px', overflow: 'auto' } }, loading());
-    const resultsBox = h('div', { class: 'list', style: { maxHeight: '260px', overflow: 'auto' } }, h('div', { class: 'hint', style: { padding: '10px 12px' } }, 'Type a name to search.'));
     const rowFor = (title, sub, ic, pick) => h('div', { class: 'item', role: 'button', tabindex: 0, style: { gridTemplateColumns: '34px 1fr', cursor: 'pointer' }, onclick: pick, onkeydown: (e) => { if (e.key === 'Enter') pick(); } },
       avatar({ icon: ic, title }, 'sm'), h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis' }, title), h('div', { class: 'i-file ellipsis' }, sub)));
-    let timer = null;
-    let seq = 0;
-    const search = h('input', { type: 'text', placeholder: 'Search modpacks on Modrinth and CurseForge', 'aria-label': 'Search modpacks', oninput: () => {
-      clearTimeout(timer);
-      const q = search.value.trim();
-      if (!q) { resultsBox.replaceChildren(h('div', { class: 'hint', style: { padding: '10px 12px' } }, 'Type a name to search.')); return; }
-      timer = setTimeout(async () => {
-        const mine = ++seq;
-        resultsBox.replaceChildren(loading('Searching…'));
-        try {
-          const r = await call('browse:search', { type: 'modpack', query: q, gameVersion: '', loader: '', sort: 'relevance', sources: ['modrinth', 'curseforge'], page: 0, pageSize: 12 });
-          if (mine !== seq || done) return;
-          if (!r.hits.length) { resultsBox.replaceChildren(h('div', { class: 'hint', style: { padding: '10px 12px' } }, 'No modpacks found.')); return; }
-          resultsBox.replaceChildren(...r.hits.map((hit) => rowFor(hit.title, `${SRC[hit.source] || hit.source}${hit.alsoOn?.length ? ' + CurseForge' : ''} · ${hit.summary || ''}`, hit.icon, async () => {
-            const choice = await chooseSource(hit, null);
-            if (choice) finish({ source: choice.source, projectId: choice.projectId, title: hit.title, icon: hit.icon || null });
-          })));
-        } catch (e) { if (mine === seq) resultsBox.replaceChildren(h('div', { class: 'notice warn' }, icon('alert'), e.message)); }
-      }, 300);
-    } });
+    const search = miniSearch({
+      type: 'modpack', label: 'Search modpacks on Modrinth and CurseForge',
+      row: (hit) => rowFor(hit.title, `${hitSites(hit)} · ${hit.summary || ''}`, hit.icon, async () => {
+        const choice = await chooseSource(hit, null);
+        if (choice) finish({ source: choice.source, projectId: choice.projectId, title: hit.title, icon: hit.icon || null });
+      }),
+    });
     const m = modal({
       title: 'Choose a modpack',
       body: [
         h('div', null, h('b', null, 'Already installed'), h('div', { class: 'hint', style: { margin: '2px 0 6px' } }, 'Starts a new instance with the newest version of that modpack.'), installedBox),
-        h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } }, h('b', null, 'Find another'), search, resultsBox),
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } }, h('b', null, 'Find another'), search.input, search.el),
       ],
       actions: [{ label: 'Cancel', class: 'ghost' }],
       onClose: () => { if (!done) resolve(null); },

@@ -152,13 +152,11 @@ class Templates {
       }
     }
 
-    let id = slugify(name);
-    if (await exists(this.dirOf(id))) id = `${id}-${shortId(4)}`;
-    const files = [];
-    const root = this.dirOf(id);
-    const filesDir = path.join(root, 'files');
-    try {
-      await ensureDir(filesDir);
+    return this.write({
+      name, mcVersion: inst.mcVersion, loader: inst.loader, content: contentByType, skipped,
+      include: { configs: Boolean(include.configs), options: Boolean(include.options), resourcepacks: Boolean(include.resourcepacks), shaders: Boolean(include.shaders) },
+      sourcePack: isLinkedPack(inst) ? inst.pack : null,
+    }, async (filesDir, files) => {
       const game = this.instances.gameDir(instId);
       if (include.configs && (await exists(path.join(game, 'config')))) {
         await copyDir(path.join(game, 'config'), path.join(filesDir, 'config'));
@@ -169,12 +167,37 @@ class Templates {
           if (await exists(path.join(game, rel))) { await fsp.copyFile(path.join(game, rel), path.join(filesDir, rel)); files.push(rel); }
         }
       }
+    });
+  }
+
+  /** `name`, or `name (2)`, `name (3)`... when a template with that name exists (ignoring case). The same rule as for instances. */
+  async uniqueName(name) {
+    const taken = new Set((await this.list()).map((t) => String(t.name || '').trim().toLowerCase()));
+    if (!taken.has(name.toLowerCase())) return name;
+    for (let n = 2; ; n++) if (!taken.has(`${name} (${n})`.toLowerCase())) return `${name} (${n})`;
+  }
+
+  /** Writes a new template under a unique name, one at a time so two at once can't pick the same name. `copy(filesDir, files)` may add files to it. */
+  async write(recipe, copy = null) {
+    const run = (this.writing || Promise.resolve()).then(() => this.writeNow(recipe, copy));
+    this.writing = run.catch(() => {});
+    return run;
+  }
+
+  async writeNow({ name, mcVersion, loader, include = {}, content, skipped = [], sourcePack = null }, copy) {
+    name = await this.uniqueName(name);
+    let id = slugify(name);
+    if (await exists(this.dirOf(id))) id = `${id}-${shortId(4)}`;
+    const files = [];
+    const root = this.dirOf(id);
+    const filesDir = path.join(root, 'files');
+    try {
+      await ensureDir(filesDir);
+      if (copy) await copy(filesDir, files);
       const t = {
-        id, name, created: Date.now(), mcVersion: inst.mcVersion, loader: { type: inst.loader?.type || 'vanilla' },
-        include: { configs: Boolean(include.configs), options: Boolean(include.options), resourcepacks: Boolean(include.resourcepacks), shaders: Boolean(include.shaders) },
-        content: contentByType, files, skipped,
+        id, name, created: Date.now(), mcVersion, loader: { type: loader?.type || 'vanilla' }, include, content, files, skipped,
         // The pack it was made from, so an instance that gets this template on top of another pack can later link it as a second pack.
-        ...(isLinkedPack(inst) ? { sourcePack: { source: inst.pack.source, projectId: String(inst.pack.projectId), versionId: String(inst.pack.versionId), name: inst.pack.name, versionName: inst.pack.versionName || null } } : {}),
+        ...(sourcePack ? { sourcePack: { source: sourcePack.source, projectId: String(sourcePack.projectId), versionId: String(sourcePack.versionId), name: sourcePack.name, versionName: sourcePack.versionName || null } } : {}),
       };
       await writeJson(path.join(root, 'template.json'), t);
       return this.summary(t);
@@ -182,6 +205,78 @@ class Templates {
       await fsp.rm(root, { recursive: true, force: true }).catch(() => {});
       throw e;
     }
+  }
+
+  /**
+   * The mods of a modpack version as a recipe for saveList, read from the pack's own file list. Nothing is installed or saved.
+   * `packlink` reads the pack (and throws PackBlockedError when only the user can download its zip). A mod whose author blocks
+   * downloads is still in the list: a template holds projects, and those get the manual download when the template is installed.
+   */
+  async packRecipe(ref, packlink) {
+    const m = await packlink.manifestFor(ref);
+    const { modrinth } = packlink.sources;
+    const mods = m.files.filter((f) => f.type === 'mod');
+    // Jars the pack brings along itself, or hosts elsewhere, can still be a Modrinth project.
+    const loose = mods.filter((f) => f.projectId == null && f.sha1).map((f) => String(f.sha1).toLowerCase());
+    const known = loose.length ? await modrinth.versionsByHash(loose) : {};
+    const found = mods.map((f) => {
+      const id = f.projectId ?? known[String(f.sha1).toLowerCase()]?.projectId;
+      return { file: path.posix.basename(f.rel), title: f.title, icon: f.icon || null, source: f.projectId != null ? f.source : 'modrinth', projectId: id == null ? null : String(id) };
+    });
+    const ids = [...new Set(found.filter((f) => f.source === 'modrinth' && f.projectId && !f.title).map((f) => f.projectId))];
+    const projects = new Map((await modrinth.projects(ids)).map((p) => [String(p.id), p]));
+    const list = [];
+    const skipped = (m.gone || []).map((why) => ({ type: 'mod', title: 'A file that is gone', file: null, why }));
+    const seen = new Set();
+    for (const f of found) {
+      const p = f.source === 'modrinth' ? projects.get(f.projectId) : null;
+      const title = p?.title || f.title || f.file.replace(/\.jar$/i, '');
+      if (!f.projectId) { skipped.push({ type: 'mod', title, file: f.file, why: 'shipped inside the modpack as a file' }); continue; }
+      const key = `${f.source}:${f.projectId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({ source: f.source, projectId: f.projectId, title, icon: p?.icon || f.icon });
+    }
+    const name = m.project?.title || m.name || 'Modpack';
+    return {
+      name, mcVersion: m.mcVersion, loader: { type: m.loader?.type || 'vanilla' }, mods: list, skipped,
+      sourcePack: { source: ref.source, projectId: String(ref.projectId), versionId: String(m.version?.id ?? ref.versionId), name, versionName: m.version?.versionNumber || m.versionName || null },
+    };
+  }
+
+  /**
+   * Whether each mod has a version for this loader and Minecraft version, by the same rule plan() uses.
+   * Returns [{ source, projectId, ok }]: true, false, or null when it couldn't be checked right now.
+   */
+  async checkMods(mods, { mcVersion, loader } = {}) {
+    const target = { mcVersion: String(mcVersion || ''), loader: { type: loader?.type || 'vanilla' } };
+    const out = (mods || []).map((m) => ({ source: String(m?.source), projectId: String(m?.projectId), ok: null }));
+    await pool(out, 6, async (r) => {
+      try {
+        const v = pickVersion(await this.content.compatibleVersions(r.source, r.projectId, target, 'mod'), 'mod');
+        r.ok = Boolean(v?.files?.length);
+      } catch { /* stays null: not the same as "no version" */ }
+    }, { count: false });
+    return out;
+  }
+
+  /** Saves a list of mods ({ source, projectId, title, icon }), picked by hand or from packRecipe, as a template. */
+  async saveList({ mods = [], mcVersion, loader, skipped = [], sourcePack = null, name: fallback = '' } = {}, { name } = {}) {
+    name = String(name || '').trim() || String(fallback || '').trim() || 'My template';
+    if (!mcVersion) throw new Error('Pick a Minecraft version first.');
+    const list = [];
+    const seen = new Set();
+    for (const m of mods) {
+      const key = `${m?.source}:${m?.projectId}`;
+      if (!['modrinth', 'curseforge'].includes(m?.source) || m.projectId == null || seen.has(key)) continue;
+      seen.add(key);
+      list.push({ source: m.source, projectId: String(m.projectId), title: String(m.title || m.projectId), icon: m.icon || null, modId: null });
+    }
+    if (!list.length) throw new Error(sourcePack ? "None of this modpack's mods are on Modrinth or CurseForge, so there is nothing to save." : 'Add at least one mod first.');
+    return this.write({
+      name, mcVersion: String(mcVersion), loader, skipped, sourcePack, content: { mod: list, resourcepack: [], shader: [] },
+      include: { configs: false, options: false, resourcepacks: false, shaders: false },
+    });
   }
 
   async rename(id, name) {

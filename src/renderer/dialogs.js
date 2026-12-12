@@ -9,8 +9,11 @@ function toast(msg, type = 'info', ms = 4500) {
   setTimeout(() => t.remove(), type === 'error' ? Math.max(ms, 8000) : ms);
 }
 
-/** backdropClose: false keeps the window open when the dark area around it is clicked (only Back, X or Esc close it). */
-function modal({ title, body, actions = [], wide = false, onClose, headExtra, backdropClose = true }) {
+/**
+ * backdropClose: false keeps the window open when the dark area around it is clicked (only Back, X or Esc close it).
+ * keepOpen('esc' | 'backdrop'): asked before either closes the window; true means the window used it itself (a step with a Back button).
+ */
+function modal({ title, body, actions = [], wide = false, onClose, headExtra, backdropClose = true, keepOpen = null }) {
   const root = $('#modal-root');
   if (typeof closeActivity === 'function' && activityUi?.open) closeActivity(); // the Activity panel would sit on top of (or behind) the window
   let closed = false;
@@ -21,7 +24,10 @@ function modal({ title, body, actions = [], wide = false, onClose, headExtra, ba
     document.removeEventListener('keydown', onKey);
     if (onClose) onClose();
   };
-  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  const onKey = (e) => {
+    if (e.key !== 'Escape' || root.lastElementChild !== overlay) return; // Esc is for the window on top
+    if (!keepOpen?.('esc')) close();
+  };
   const foot = actions.length ? h('div', { class: 'm-foot' }, actions.map((a) => {
     const b = h('button', { class: `btn ${a.class || ''}`, type: 'button', disabled: a.disabled }, a.icon ? icon(a.icon) : null, a.label);
     b.addEventListener('click', async () => {
@@ -42,7 +48,7 @@ function modal({ title, body, actions = [], wide = false, onClose, headExtra, ba
     h('div', { class: 'm-head' }, headExtra || null, h('h2', null, title), h('button', { class: 'btn ghost icon', type: 'button', onclick: close, title: 'Close' }, icon('x'))),
     h('div', { class: 'm-body' }, body),
     foot);
-  const overlay = h('div', { class: 'overlay', onmousedown: (e) => { if (backdropClose && e.target === overlay) close(); } }, m);
+  const overlay = h('div', { class: 'overlay', onmousedown: (e) => { if (backdropClose && e.target === overlay && !keepOpen?.('backdrop')) close(); } }, m);
   root.append(overlay);
   document.addEventListener('keydown', onKey);
   return { close, el: m, body: $('.m-body', m) };
@@ -153,7 +159,8 @@ async function newInstanceDialog(preset = {}) {
   let mc = preset.mcVersion || versions[0]?.id;
   let loaderVersion = null;
   let nameTouched = false;
-  let templates = [];
+  let templates = null; // null = still reading them
+  let leftOut = null; // a template just made here that had to leave files out
   let templateId = null; // null = start blank
   let templateName = '';
   let startMode = 'blank'; // 'blank' | 'template' | 'pack' (a modpack plus a template)
@@ -218,7 +225,7 @@ async function newInstanceDialog(preset = {}) {
     h('button', { type: 'button', onclick: (e) => setStart(e.currentTarget, 'pack') }, 'Modpack + template'));
   /** Start with the template's own Minecraft version, loader and name. All of them can still be changed. */
   function useTemplateDefaults() {
-    const t = templates.find((x) => x.id === templateId);
+    const t = templates?.find((x) => x.id === templateId);
     if (!t) return;
     templateName = t.name;
     if (startMode === 'pack') { autoName(); return; } // the modpack decides
@@ -240,35 +247,111 @@ async function newInstanceDialog(preset = {}) {
   function drawStart() {
     gameFields.style.display = startMode === 'pack' ? 'none' : 'contents';
     if (startMode === 'blank') { templateWrap.replaceChildren(); return; }
-    if (!templates.length) {
-      templateWrap.replaceChildren(h('div', { class: 'hint' }, 'No templates yet. Open an instance, then ⋯ → Save as template.'));
-      return;
-    }
-    const pick = select(templates.map((t) => ({ value: t.id, label: `${t.name} (${tplCountText(t.counts)})` })), templateId, (v) => { templateId = v; useTemplateDefaults(); });
+    const make = { value: '+new', label: 'New template…' }; // '+' is never in a template's id
+    const pick = !templates ? loading()
+      : !templates.length ? [h('div', { class: 'small muted' }, 'You don’t have a template yet. Make one from:'), newTemplateChoices(openStep)]
+        : select([...templates.map((t) => ({ value: t.id, label: `${t.name} (${tplCountText(t.counts)})` })), make], templateId, (v) => {
+          if (v === make.value) { openStep('choose'); return; }
+          templateId = v; leftOut = null; useTemplateDefaults(); drawStart();
+        }, { 'aria-label': 'Template' });
+    const lost = leftOut?.id === templateId ? leftOut.skipped.length : 0;
     templateWrap.replaceChildren(
       startMode === 'pack' ? h('div', { class: 'field' }, h('span', { class: 'small muted', style: { fontWeight: 600 } }, 'Modpack'), packPickRow()) : null,
-      startMode === 'pack' ? h('div', { class: 'field' }, h('span', { class: 'small muted', style: { fontWeight: 600 } }, 'Template'), pick) : pick,
-      h('div', { class: 'hint' }, startMode === 'pack'
+      startMode === 'pack' ? h('div', { class: 'field' }, h('span', { class: 'small muted', style: { fontWeight: 600 } }, 'Template'), pick) : h('div', { class: 'field' }, pick),
+      lost ? h('div', { class: 'row small muted' }, h('span', null, `${lost} file${lost === 1 ? ' was' : 's were'} left out of this template.`), h('button', { class: 'linklike', type: 'button', onclick: () => tplSkippedDialog(leftOut) }, 'Show')) : null,
+      startMode === 'template' && !templates?.length ? null : h('div', { class: 'hint' }, startMode === 'pack'
         ? 'The modpack is installed as usual and decides the Minecraft version and loader. Junction then shows what the template would add, leaving out what the pack already has, and installs nothing until you confirm. Your additions are kept apart from the pack, so pack updates never touch them.'
         : 'Pick the Minecraft version and loader below. Junction looks up the newest matching version of each project and shows you a list before installing anything.'));
   }
   function setStart(btn, mode) {
     startSeg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === btn));
     startMode = mode;
-    if (mode === 'blank' || !templates.length) { templateId = null; autoName(); drawStart(); return; }
+    if (mode === 'blank' || !templates?.length) { templateId = null; autoName(); drawStart(); return; }
     templateId = templateId || templates[0].id;
     useTemplateDefaults();
     autoName();
     drawStart();
   }
-  call('template:list').then((l) => { templates = l; }).catch(() => {});
+  const startButton = () => startSeg.querySelector('button.on');
+  call('template:list').catch(() => []).then((l) => { templates = l; if (startMode !== 'blank') setStart(startButton(), startMode); });
+
+  // "New template…": the same window shows one step at a time instead of the fields. Nothing is saved until Save template, and
+  // Back, Cancel and Esc return to the template list.
+  const stepBox = h('div', { class: 'tpl-step', hidden: true });
+  const stepFoot = h('div', { class: 'm-foot', hidden: true });
+  let step = null;
+  let gone = false; // the window was closed
+  function showStep(title) {
+    for (const el of m.body.children) if (el !== stepBox) el.hidden = Boolean(step);
+    stepBox.hidden = !step;
+    stepFoot.hidden = !step;
+    $('.m-foot', m.el).hidden = Boolean(step);
+    $('h2', m.el).textContent = title;
+    m.body.scrollTop = 0;
+  }
+  function closeStep() {
+    step = null;
+    showStep('New instance');
+    stepBox.replaceChildren();
+    drawStart(); // the dropdown shows the template that was picked before
+    $('select, button', templateWrap)?.focus();
+  }
+  /** way: 'choose' (the three ways) or one of NEW_TEMPLATE_WAYS. */
+  function openStep(way) {
+    const mine = way === 'choose' ? { title: 'New template', el: [tplLabel('Make a template from:'), newTemplateChoices(openStep)] } : newTemplateStep(way, { loader, mc, versions }, () => refreshSave());
+    step = mine;
+    const back = h('button', { class: 'btn ghost sm tpl-back', type: 'button', onclick: closeStep }, icon('arrowLeft', 14), 'Back');
+    const cancel = h('button', { class: 'btn ghost', type: 'button', onclick: closeStep }, 'Cancel');
+    const save = mine.save ? h('button', { class: 'btn primary', type: 'button', onclick: saveStep }, icon('check'), 'Save template') : null;
+    const busy = h('span', { class: 'grow row small muted', hidden: true }, h('div', { class: 'spinner', style: { width: '14px', height: '14px' } }), mine.busy || 'Saving…');
+    let running = false;
+    // Greyed out until the step has something to save; hovering it says what is missing.
+    function refreshSave() {
+      const why = mine.missing?.() || null;
+      save.disabled = running || Boolean(why);
+      save.title = why || '';
+    }
+    async function saveStep() {
+      running = true;
+      refreshSave();
+      busy.hidden = false;
+      try {
+        // From the moment something is written there is no way back; before that (reading a modpack) Back simply stops it.
+        const t = await mine.save(() => { if (step !== mine || gone) return false; mine.saving = back.disabled = cancel.disabled = true; return true; });
+        if (t) await stepSaved(t);
+      } catch (e) {
+        if (step === mine && !gone) toast(e.message, 'error');
+      } finally {
+        mine.saving = back.disabled = cancel.disabled = running = false;
+        refreshSave();
+        busy.hidden = true;
+      }
+    }
+    if (save) refreshSave();
+    stepBox.replaceChildren(back, ...[mine.el].flat());
+    stepFoot.replaceChildren(busy, cancel, save);
+    showStep(mine.title);
+    (mine.focus || $('.tpl-way, select, input', stepBox))?.focus();
+  }
+  async function stepSaved(t) {
+    toast(`Saved template “${t.name}”: ${tplCountText(t.counts)}`, 'good');
+    if (gone) return;
+    templates = await call('template:list');
+    templateId = t.id;
+    leftOut = t.skipped.length ? t : null;
+    useTemplateDefaults();
+    closeStep();
+  }
 
   renderMcSelect();
   autoName();
   loadLoaderVersions();
-  modal({
+  const m = modal({
     title: 'New instance',
+    onClose: () => { gone = true; },
+    keepOpen: (why) => { if (!step) return false; if (why === 'esc' && !step.saving) closeStep(); return true; },
     body: [
+      stepBox,
       h('div', { class: 'field' }, h('span', { class: 'small muted', style: { fontWeight: 600 } }, 'Start from'), startSeg, templateWrap),
       h('label', { class: 'field' }, 'Name', nameInput),
       (() => {
@@ -297,6 +380,7 @@ async function newInstanceDialog(preset = {}) {
           }
           if (loader !== 'vanilla' && !loaderVersion) throw new Error('Pick a loader version first');
           const loaderSpec = loader === 'vanilla' ? { type: 'vanilla' } : { type: loader, version: loaderVersion };
+          if (startMode === 'template' && !templateId) throw new Error('Make a template first, or start from Blank.');
           if (templateId) {
             // Look everything up first and show the review. The instance is only created once it is confirmed.
             const plan = await call('template:plan', templateId, { mcVersion: mc, loader: loaderSpec });
@@ -315,6 +399,7 @@ async function newInstanceDialog(preset = {}) {
       },
     ],
   });
+  m.el.append(stepFoot);
 }
 
 // ----- export dialog
