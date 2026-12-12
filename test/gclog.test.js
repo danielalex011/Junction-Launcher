@@ -70,15 +70,21 @@ test('reads Java 21 logs: G1, out of memory, ZGC', () => {
   assert.equal(z.peakAfterOldMB, 48, 'ZGC "164M(64%)->48M(19%)"');
   assert.equal(z.oldCollections, 6, 'start lines without sizes are not collections');
   assert.equal(z.pressureCollections, 0);
-  assert.deepEqual(G.parseGcLog(''), { format: null, collections: 0, oldCollections: 0, pressureCollections: 0, peakAfterOldMB: null, peakAfterAnyMB: null, pauseMs: 0, spanS: 0, maxHeapMB: null });
+  assert.deepEqual(G.parseGcLog(''), { format: null, collections: 0, oldCollections: 0, pressureCollections: 0, peakAfterOldMB: null, peakAfterAnyMB: null, pauseMs: 0, spanS: 0, maxHeapMB: null, fullAfterMB: [] });
 });
 
-test('a session summary: normal, out of memory, constant collections, too short', () => {
+test('a session summary: normal, out of memory, full collections near the limit, too short', () => {
   const s = G.sessionSummary(G.parseGcLog(log('java21-g1.gc.txt')), { minutes: 42, xmxMB: 128, javaMajor: 21, jarMB: 10, at: 1 });
-  assert.deepEqual(s, { at: 1, minutes: 42, xmxMB: 128, javaMajor: 21, jarMB: 10, peakMB: 27, basis: 'old', collections: 13, oldPerMin: 0, pauseShare: 0, oom: false, thrashing: false });
-  const oom = G.sessionSummary(G.parseGcLog(log('java21-g1-oom.gc.txt')), { minutes: 10, xmxMB: 64, oom: true });
+  assert.deepEqual(s, { at: 1, minutes: 42, xmxMB: 128, javaMajor: 21, jarMB: 10, peakMB: 27, basis: 'old', collections: 13, oldPerMin: 0, pauseShare: 0, oom: false, oomKind: null, tightFulls: 0, short: null });
+  const oomLog = G.parseGcLog(log('java21-g1-oom.gc.txt'));
+  const oom = G.sessionSummary(oomLog, { minutes: 10, xmxMB: 64, oom: 'Java heap space' });
   assert.equal(oom.oom, true);
-  assert.equal(oom.thrashing, true, '15 forced full collections in 10 minutes');
+  assert.equal(oom.short, 'oom');
+  assert.equal(G.shortText(oom), 'it ran out of memory (Java heap space)');
+  const walls = G.sessionSummary(oomLog, { minutes: 10, xmxMB: 64 });
+  assert.equal(walls.short, 'full-gcs', 'no error seen, but full collections kept leaving the 64 MB heap over 85 % full');
+  assert.ok(walls.tightFulls >= 3);
+  assert.match(G.shortText(walls), /^full collections freed little \d+ times$/);
   assert.equal(G.sessionSummary(G.parseGcLog(log('java21-g1.gc.txt')), { minutes: 2, xmxMB: 128 }), null, 'under 3 minutes says too little');
   const early = G.sessionSummary(null, { minutes: 1.5, xmxMB: 4096, oom: true });
   assert.equal(early.oom, true, 'running out while loading is kept even when short');
@@ -106,7 +112,7 @@ test('the log is cleared before a launch and read back in order, rotated parts i
 
 // ---- the recommendation
 
-const sess = (peakMB, xmxMB, extra = {}) => ({ peakMB, xmxMB, minutes: 30, oom: false, thrashing: false, ...extra });
+const sess = (peakMB, xmxMB, extra = {}) => ({ peakMB, xmxMB, basis: 'old', minutes: 30, oom: false, ...extra });
 
 test('after two sessions: the measured need plus about 30 %, rounded to 512 MB', () => {
   const one = R.recommend({ mods: 120, jarMB: 300, sessions: [sess(4000, 8192)], totalMB: 32 * GB });
@@ -118,13 +124,19 @@ test('after two sessions: the measured need plus about 30 %, rounded to 512 MB',
   assert.match(r.reason, /^Recommended 6 GB · used up to 4\.39 GB after cleanup, plus room to spare · your PC has 32 GB$/);
 });
 
-test('ran out of memory or collected constantly: suggests more; plenty of room: less', () => {
+test('ran out of memory or nearly full after cleanup: suggests more; plenty of room: less', () => {
   const oom = R.recommend({ mods: 300, sessions: [sess(3900, 4096, { oom: true }), sess(3800, 4096)], totalMB: 32 * GB });
   assert.equal(oom.mb, 5 * GB, 'a quarter more than the 4 GB it had (and at least 1 GB more)');
   assert.ok(oom.measured.more);
-  assert.match(oom.reason, /it ran short of memory, so more/);
-  const thrash = R.recommend({ mods: 300, sessions: [sess(3000, 6144, { thrashing: true }), sess(3000, 6144)], totalMB: 32 * GB });
-  assert.equal(thrash.mb, 7.5 * GB);
+  assert.match(oom.reason, /it ran out of memory \(Java heap space\), so more/);
+  const full = R.recommend({ mods: 300, sessions: [sess(5400, 6144), sess(4000, 6144)], totalMB: 32 * GB });
+  assert.equal(full.mb, 7.5 * GB, '88 % full after cleanup');
+  assert.match(full.reason, /after cleanup it was still 88 % full, so more/);
+  const walls = R.recommend({ mods: 300, sessions: [sess(4000, 6144, { short: 'full-gcs', tightFulls: 4 }), sess(4000, 6144, { short: null })], totalMB: 32 * GB });
+  assert.match(walls.reason, /full collections freed little 4 times, so more/);
+  const busy = R.recommend({ mods: 300, sessions: [sess(3000, 6144, { short: null, collections: 9000, pauseShare: 0.02 }), sess(3000, 6144, { short: null })], totalMB: 32 * GB });
+  assert.equal(busy.mb, 4 * GB, 'many collections alone are normal: need + 30 %');
+  assert.equal(busy.measured.more, false);
   const roomy = R.recommend({ mods: 40, sessions: [sess(1500, 8192), sess(1800, 8192)], totalMB: 32 * GB });
   assert.equal(roomy.mb, 2.5 * GB, '1800 x 1.3 = 2340 -> 2.5 GB');
   assert.ok(roomy.measured.less);
@@ -246,7 +258,7 @@ test('a measured session is saved in instance.json, and two of them make the rec
     await G.clearGcLog(gameDir);
     fs.copyFileSync(path.join(__dirname, 'fixtures', 'gclogs', 'java21-g1.gc.txt'), path.join(gameDir, 'logs', 'junction-gc.log'));
     const { session, why } = await G.finishSession(gameDir, { minutes: 21, xmxMB: 128, javaMajor: 21, jarMB: 900 });
-    assert.match(why, /^measured: 21 min, up to 27 MB in use after cleanup of 128 MB, 13 collections$/);
+    assert.match(why, /^measured: 21 min, up to 27 MB in use after cleanup of 128 MB \(21 %\), 13 collections, paused under 0\.1 % of the time; no sign of running short$/);
     const cur = await instances.get(inst.id);
     await instances.update(inst.id, { playtimeMs: (cur.playtimeMs || 0) + 21 * 60000, memSessions: G.addSession(cur.memSessions, session) });
   }
@@ -284,4 +296,66 @@ test('the memory log goes to its own file in the data folder, secrets hidden', (
   const text = fs.readFileSync(path.join(dir, 'logs', 'memory.log'), 'utf8');
   assert.match(text, /\[memory\] Big pack: not measured: no GC log was written \[hidden\]/);
   assert.ok(!fs.existsSync(path.join(dir, 'logs', 'window-errors.log')));
+});
+
+// ---- Dec 2026, "Tensura All The Slime + Tensura: New World": 11 GB, a tuned G1 list (InitiatingHeapOccupancyPercent=15,
+// G1MixedGCCountTarget=4, DisableExplicitGC, ...), 28 and 83 minutes, played fine. It said "Recommended 14 GB · it ran short".
+// The cause: G1's Concurrent Mark Cycle (15 min of the 83, running next to the game) was counted as pause time, and a high
+// pause share alone counted as running short. The fixture is the real log, trimmed around the peak (5967 MB after a mixed collection).
+
+test('real tuned G1 session: concurrent marking is not a pause, and nothing says it ran short', () => {
+  const p = G.parseGcLog(log('java21-g1-tuned-tensura.gc.txt'));
+  assert.equal(p.peakAfterOldMB, 5967);
+  assert.equal(p.pressureCollections, 0, 'no full collection at all');
+  assert.equal(p.pauseMs, 874, 'only the Pause lines; the Concurrent Mark Cycle lines add up to minutes');
+  const s = G.sessionSummary(p, { minutes: 82.7, xmxMB: 11264, javaMajor: 21, jarMB: 1123 });
+  assert.equal(s.short, null);
+  assert.ok(s.pauseShare < 0.01);
+});
+
+test('real tuned G1 sessions recommend about 8 GB, not 14, also from the sessions saved by the old rule', () => {
+  // As saved in instance.json before the fix: the second has thrashing: true from the old pause-share rule.
+  const saved = [
+    { at: 1797025423796, minutes: 28, xmxMB: 11264, javaMajor: 21, jarMB: 1123, peakMB: 4959, basis: 'old', collections: 886, oldPerMin: 0, pauseShare: 0.102, oom: false, thrashing: false },
+    { at: 1797033227304, minutes: 83, xmxMB: 11264, javaMajor: 21, jarMB: 1123, peakMB: 5967, basis: 'old', collections: 3368, oldPerMin: 0, pauseShare: 0.184, oom: false, thrashing: true },
+  ];
+  const r = R.recommend({ mods: 400, jarMB: 1123, sessions: saved, totalMB: 31909, name: 'Tensura' });
+  assert.equal(r.mb, 8 * GB, '5967 MB x 1.3 = 7757 -> 8 GB');
+  assert.equal(r.measured.more, false);
+  assert.equal(r.reason, 'Recommended 8 GB · used up to 5.83 GB after cleanup, plus room to spare · your PC has 32 GB');
+  const fresh = G.sessionSummary(G.parseGcLog(log('java21-g1-tuned-tensura.gc.txt')), { minutes: 82.7, xmxMB: 11264, jarMB: 1123 });
+  assert.equal(R.recommend({ mods: 400, jarMB: 1123, sessions: [saved[0], fresh], totalMB: 31909 }).mb, 8 * GB);
+});
+
+test('out of memory only when Java really threw it for the heap', () => {
+  const yes = [
+    'Exception in thread "Render thread" java.lang.OutOfMemoryError: Java heap space',
+    '\tCaused by: java.lang.OutOfMemoryError: GC overhead limit exceeded',
+    'java.lang.OutOfMemoryError: Java heap space',
+    '[21:40:02] [Worker-Main-4/ERROR]: Chunk load failed: java.lang.OutOfMemoryError: Java heap space',
+    'Terminating due to java.lang.OutOfMemoryError: Java heap space',
+  ];
+  for (const l of yes) assert.ok(G.oomKind(l), l);
+  assert.equal(G.oomKind(yes[1]), 'GC overhead limit exceeded');
+  const no = [
+    '[21:25:30] [main/INFO]: [AllTheLeaks] OutOfMemoryError guard installed',
+    '[21:25:30] [main/WARN]: Low memory could lead to java.lang.OutOfMemoryError: Java heap space',
+    '[21:25:30] [main/INFO]: Registered handler for java.lang.OutOfMemoryError',
+    'java.lang.OutOfMemoryError: Metaspace',
+    'java.lang.OutOfMemoryError: Direct buffer memory',
+    'Mod "memoryleakfix" mentions OutOfMemoryError in its description',
+  ];
+  for (const l of no) assert.equal(G.oomKind(l), null, l);
+});
+
+test('memory.log says what was measured and whether it ran short', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'junction-gcwhy2-'));
+  await G.clearGcLog(dir);
+  fs.copyFileSync(path.join(__dirname, 'fixtures', 'gclogs', 'java21-g1-tuned-tensura.gc.txt'), path.join(dir, 'logs', 'junction-gc.log'));
+  const { why } = await G.finishSession(dir, { minutes: 82.7, xmxMB: 11264, javaMajor: 21 });
+  assert.equal(why, 'measured: 82.7 min, up to 5967 MB in use after cleanup of 11264 MB (53 %), 41 collections, paused under 0.1 % of the time; no sign of running short');
+  const short = await G.finishSession(dir, { minutes: 82.7, xmxMB: 6656, javaMajor: 21 });
+  assert.match(short.why, /; ran short: after cleanup it was still 90 % full$/);
+  const oom = await G.finishSession(dir, { minutes: 82.7, xmxMB: 11264, oom: 'Java heap space' });
+  assert.match(oom.why, /; ran short: it ran out of memory \(Java heap space\)$/);
 });

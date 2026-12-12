@@ -76,9 +76,11 @@ const G1_HEAP = new RegExp(`Heap: ${SIZE}\\(${SIZE}\\)->${SIZE}\\(${SIZE}\\)`); 
  * { format, collections, oldCollections, pressureCollections, peakAfterOldMB, peakAfterAnyMB, pauseMs, spanS, maxHeapMB }.
  * "Old" = a full collection, a G1 mixed one or a ZGC major/whole-heap cycle: what is left after those is what the game needs.
  * "Pressure" = full collections the heap forced (not the game asking with System.gc(); G1 mixed and ZGC majors are routine), or ZGC allocation stalls.
+ * `fullAfterMB`: what each of those left in use, so the summary can tell a full collection that freed little (near the limit).
+ * `pauseMs` counts only stop-the-world pauses: G1's "Concurrent Mark Cycle" runs next to the game and is not a pause.
  */
 function parseGcLog(text) {
-  const r = { format: null, collections: 0, oldCollections: 0, pressureCollections: 0, peakAfterOldMB: null, peakAfterAnyMB: null, pauseMs: 0, spanS: 0, maxHeapMB: null };
+  const r = { format: null, collections: 0, oldCollections: 0, pressureCollections: 0, peakAfterOldMB: null, peakAfterAnyMB: null, pauseMs: 0, spanS: 0, maxHeapMB: null, fullAfterMB: [] };
   const seen = new Set();
   const note = (afterMB, old, pressure) => {
     if (!Number.isFinite(afterMB)) return;
@@ -86,7 +88,7 @@ function parseGcLog(text) {
     r.peakAfterAnyMB = Math.max(r.peakAfterAnyMB ?? 0, afterMB);
     if (old) {
       r.oldCollections += 1;
-      if (pressure) r.pressureCollections += 1;
+      if (pressure) { r.pressureCollections += 1; if (r.fullAfterMB.length < 1000) r.fullAfterMB.push(Math.round(afterMB)); }
       r.peakAfterOldMB = Math.max(r.peakAfterOldMB ?? 0, afterMB);
     }
   };
@@ -98,7 +100,8 @@ function parseGcLog(text) {
       r.format = 'unified';
       r.spanS = Math.max(r.spanS, Number(uni[1]));
       const body = uni[3];
-      if (/^Pause (Remark|Cleanup)|^Concurrent/.test(body)) { const p = /([\d.]+)ms\s*$/.exec(body); if (p) r.pauseMs += Number(p[1]); continue; }
+      if (/^Concurrent/.test(body)) continue; // runs while the game runs: not a pause (was counted before Dec 2026, making tuned G1 look stuck)
+      if (/^Pause (Remark|Cleanup)/.test(body)) { const p = /([\d.]+)ms\s*$/.exec(body); if (p) r.pauseMs += Number(p[1]); continue; }
       const old = /^Pause Full|\(Mixed\)|^Major Collection|^Garbage Collection/.test(body);
       const pressure = (/^Pause Full/.test(body) && !/System\.gc\(\)/.test(body)) || /Allocation Stall/.test(body);
       const z = ZGC_TRANSITION.exec(body);
@@ -135,30 +138,69 @@ function parseGcLog(text) {
   return r;
 }
 
-/** Lines in the game's output that mean the heap ran out. */
-const OOM_LINE = /java\.lang\.OutOfMemoryError(?!: (Metaspace|Direct buffer|unable to create))/;
+// The heap really ran out: Java threw OutOfMemoryError for the heap. Other kinds (Metaspace, direct buffers, threads) are not helped by more -Xmx.
+const OOM_KIND = 'java\\.lang\\.OutOfMemoryError: (Java heap space|GC overhead limit exceeded|Requested array size exceeds VM limit)';
+const OOM_THROWN = new RegExp(`^\\s*(?:Exception in thread "[^"]*" |Caused by: |Terminating due to |Description: )?${OOM_KIND}`); // stderr, a stack trace's head, a crash report
+const OOM_LOGGED = new RegExp(`/(?:ERROR|FATAL)\\]:? .*${OOM_KIND}`); // the game or a mod caught it and logged it as an error
+
+/**
+ * 'Java heap space' (the kind) when this line of the game's output shows a real OutOfMemoryError, else null.
+ * A mod only mentioning the word, or a warning or info line about it, is not one.
+ */
+function oomKind(line) {
+  const s = String(line);
+  if (!s.includes('OutOfMemoryError')) return null;
+  const m = OOM_THROWN.exec(s) || OOM_LOGGED.exec(s);
+  return m ? m[1] : null;
+}
+const OOM_LINE = { test: (line) => oomKind(line) !== null }; // older name, kept for callers
 
 /**
  * One session in a few numbers, for instance.json. null when there is nothing to go on (too short, no log).
  * `peakMB`: the most still in use after an old collection, or (no old collection happened) after any collection, an upper bound.
  */
+const NEAR_LIMIT = 0.85; // still this full after cleaning up = the game really needs about all it has
+const TIGHT_FULLS = 3; // this many full collections that left it near the limit = it kept running into the wall
+
+/**
+ * Why a session counts as running short, from real evidence only, or null:
+ * 'oom' (Java threw OutOfMemoryError for the heap), 'full-gcs' (repeated full collections that freed little), 'near-limit'
+ * (after an old collection it was still over 85 % full). Frequent young or mixed collections alone are normal, more so with tuned G1.
+ */
+function shortReason({ oom, peakMB, basis, xmxMB, tightFulls = 0 }) {
+  if (oom) return 'oom';
+  if (tightFulls >= TIGHT_FULLS) return 'full-gcs';
+  if (basis === 'old' && peakMB && xmxMB && peakMB >= xmxMB * NEAR_LIMIT) return 'near-limit';
+  return null;
+}
+
+/** The reason in words, for the recommendation and memory.log. */
+function shortText(s) {
+  if (!s?.short) return null;
+  if (s.short === 'oom') return `it ran out of memory (${s.oomKind || 'Java heap space'})`;
+  if (s.short === 'full-gcs') return `full collections freed little ${s.tightFulls} times`;
+  return `after cleanup it was still ${Math.round((s.peakMB / s.xmxMB) * 100)} % full`;
+}
+
 function sessionSummary(parsed, { minutes, xmxMB, javaMajor = null, jarMB = null, oom = false, at = Date.now() }) {
   const measured = minutes >= MIN_SESSION_MIN && parsed?.collections > 0;
+  const oomKindText = typeof oom === 'string' ? oom : null;
   if (!measured) {
     // Too short or no log: only worth keeping when it ran out of memory (that can happen while a big pack loads).
-    return oom ? { at, minutes: Math.round(minutes || 0), xmxMB, javaMajor, jarMB, peakMB: null, basis: null, collections: 0, oldPerMin: 0, pauseShare: 0, oom: true, thrashing: false } : null;
+    return oom ? { at, minutes: Math.round(minutes || 0), xmxMB, javaMajor, jarMB, peakMB: null, basis: null, collections: 0, oldPerMin: 0, pauseShare: 0, oom: true, oomKind: oomKindText, tightFulls: 0, short: 'oom' } : null;
   }
   const peakMB = parsed.peakAfterOldMB ?? parsed.peakAfterAnyMB;
   const oldPerMin = parsed.pressureCollections / minutes;
   const pauseShare = Math.min(1, parsed.pauseMs / (minutes * 60000));
-  return {
+  const s = {
     at, minutes: Math.round(minutes), xmxMB, javaMajor, jarMB,
     peakMB, basis: parsed.peakAfterOldMB !== null ? 'old' : 'young',
     collections: parsed.collections, oldPerMin: Math.round(oldPerMin * 100) / 100, pauseShare: Math.round(pauseShare * 1000) / 1000,
-    oom: Boolean(oom),
-    // Full collections forced by a full heap, again and again, or the game standing still for collections a lot of the time.
-    thrashing: (parsed.pressureCollections >= 5 && oldPerMin >= 1) || pauseShare >= 0.15,
+    oom: Boolean(oom), oomKind: oomKindText,
+    tightFulls: xmxMB ? (parsed.fullAfterMB || []).filter((a) => a >= xmxMB * NEAR_LIMIT).length : 0,
   };
+  s.short = shortReason(s);
+  return s;
 }
 
 /**
@@ -174,7 +216,10 @@ async function finishSession(gameDir, { logging = true, notLogged = null, minute
   const text = await readGcLog(gameDir);
   const parsed = parseGcLog(text);
   const s = sessionSummary(parsed, { minutes, xmxMB, javaMajor, jarMB, oom, at });
-  if (s?.peakMB) return { session: s, why: `measured: ${played}, up to ${s.peakMB} MB in use after cleanup of ${xmxMB} MB, ${s.collections} collections${s.oom ? ', ran out of memory' : ''}${s.thrashing ? ', constant collections' : ''}` };
+  if (s?.peakMB) {
+    const share = xmxMB ? ` (${Math.round((s.peakMB / xmxMB) * 100)} %)` : '';
+    return { session: s, why: `measured: ${played}, up to ${s.peakMB} MB in use after cleanup of ${xmxMB} MB${share}, ${s.collections} collections, paused ${s.pauseShare < 0.001 ? 'under 0.1' : Math.round(s.pauseShare * 1000) / 10} % of the time; ${s.short ? `ran short: ${shortText(s)}` : 'no sign of running short'}` };
+  }
   const reason = !text.trim() ? 'no GC log was written'
     : !parsed.collections ? 'the GC log has no collections'
       : minutes < MIN_SESSION_MIN ? `played ${played}, under ${MIN_SESSION_MIN} minutes says too little` : 'nothing usable in the GC log';
@@ -184,4 +229,4 @@ async function finishSession(gameDir, { logging = true, notLogged = null, minute
 /** The stored list with this session added: newest last, at most five. */
 const addSession = (list, s) => (s ? [...(Array.isArray(list) ? list : []), s].slice(-KEEP_SESSIONS) : (list || []));
 
-module.exports = { gcLogPlan, gcLogArgs, finishSession, clearGcLog, readGcLog, parseGcLog, sessionSummary, addSession, OOM_LINE, LOG_NAME, LOG_REL, MIN_SESSION_MIN, KEEP_SESSIONS };
+module.exports = { gcLogPlan, gcLogArgs, finishSession, clearGcLog, readGcLog, parseGcLog, sessionSummary, addSession, shortReason, shortText, oomKind, OOM_LINE, NEAR_LIMIT, LOG_NAME, LOG_REL, MIN_SESSION_MIN, KEEP_SESSIONS };

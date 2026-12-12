@@ -12,6 +12,7 @@
 //  - CurseForge manifest: no recommended-RAM field could be confirmed; `pack.recommendedRamMB` is used when an install stored one.
 const fs = require('fs');
 const path = require('path');
+const { shortReason, shortText } = require('./gclog');
 
 const GB = 1024;
 const STEP = 512;
@@ -204,14 +205,19 @@ function measuredNeed(sessions, { jarMB = null } = {}) {
   if (measured.length < NEED_SESSIONS) return null;
   const needMB = Math.max(...measured.map((s) => s.peakMB));
   let mb = ceilStep(needMB * HEADROOM);
-  // Ran out, or the heap was nearly full after cleaning up, or collections never stopped: more than it had.
-  const more = recent.some((s) => s.oom || s.thrashing || (s.peakMB && s.xmxMB && s.peakMB >= s.xmxMB * 0.9));
+  // More than it had only on real evidence (gclog.shortReason): a thrown OutOfMemoryError, full collections that freed little,
+  // or still over 85 % full after cleanup. Busy young/mixed collections are not evidence. Sessions saved before Dec 2026 carry an
+  // older "thrashing" flag that also fired on G1's concurrent marking: it is ignored and the reason worked out again.
+  const reasonOf = (s) => (s.short !== undefined ? s.short : shortReason({ ...s, basis: s.basis, tightFulls: 0 }));
+  const order = ['oom', 'full-gcs', 'near-limit'];
+  const worst = recent.map((s) => ({ s, r: reasonOf(s) })).filter((x) => x.r).sort((a, b) => order.indexOf(a.r) - order.indexOf(b.r))[0];
+  const more = Boolean(worst);
   if (more) {
     const had = Math.max(...recent.map((s) => Number(s.xmxMB) || 0));
     mb = Math.max(mb, ceilStep(had * 1.25), had + GB);
   }
   const less = !more && measured.every((s) => s.xmxMB && s.peakMB <= s.xmxMB / 2);
-  return { mb: Math.max(2 * GB, mb), sessions: measured.length, needMB, more, less };
+  return { mb: Math.max(2 * GB, mb), sessions: measured.length, needMB, more, less, shortWhy: worst ? shortText({ ...worst.s, short: worst.r }) : null };
 }
 
 /**
@@ -235,7 +241,7 @@ function recommend({ pack = null, mods = 0, jarMB = null, shaders = 0, hiResPx =
     mb = Math.floor(mb / STEP) * STEP; // the pack's maximum is not always a whole step
     const pcShort = Boolean((lo && cap < lo) || (m.more && cap < m.mb));
     const bits = [`Recommended ${gbText(mb)}`, `used up to ${gbText(m.needMB)} after cleanup, plus room to spare`];
-    if (m.more) bits.push(pcShort ? 'it ran short of memory, and this PC can\'t give more' : 'it ran short of memory, so more');
+    if (m.more) bits.push(pcShort ? `${m.shortWhy}, and this PC can't give more` : `${m.shortWhy}, so more`);
     else if (m.less) bits.push('it never used more than half of what it had, so less');
     if (hasRange && pack.maxMB) bits.push(`${name} allows up to ${gbText(pack.maxMB)}`);
     if (lo) bits.push(`needs at least ${gbText(lo)}`);

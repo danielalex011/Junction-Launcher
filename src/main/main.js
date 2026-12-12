@@ -255,7 +255,7 @@ function registerIpc() {
     const effectiveMB = memrec.effectiveMB(inst, rec, defaultMB);
     // Measured, but this instance uses its own amount or the default: never changed, only a hint when it is clearly off.
     const hint = rec?.source === 'measured' && mode !== 'recommended' && Math.abs(rec.mb - effectiveMB) >= 1024
-      ? `Your last ${rec.measured.sessions} sessions suggest ${memrec.gbText(rec.mb)}${rec.measured.more ? ' (it ran short of memory)' : rec.measured.less ? ' (it never used more than half)' : ''}. Pick Recommended to use that.`
+      ? `Your last ${rec.measured.sessions} sessions suggest ${memrec.gbText(rec.mb)}${rec.measured.more ? ` (${rec.measured.shortWhy})` : rec.measured.less ? ' (it never used more than half)' : ''}. Pick Recommended to use that.`
       : null;
     return { rec, mode, defaultMB, effectiveMB, hint, jarMB: scan?.jarMB ?? null };
   };
@@ -321,7 +321,7 @@ function registerIpc() {
       const onLog = (line) => {
         const hint = detector.push(line);
         if (hint) addHint(hint).catch(() => {});
-        if (!entry.oom && gclog.OOM_LINE.test(line)) entry.oom = true;
+        if (!entry.oom) { const kind = gclog.oomKind(line); if (kind) { entry.oom = kind; entry.oomLine = line.slice(0, 300); } }
         entry.log.push(line);
         if (entry.log.length > 8000) entry.log.splice(0, entry.log.length - 6000);
         pending.push(line);
@@ -341,7 +341,7 @@ function registerIpc() {
           try { // a short summary of how much memory this session used (the last five are kept)
             const { session, why } = await gclog.finishSession(gameDir, { logging: gcArgs.length > 0, notLogged: gcOff, minutes: playedMs / 60000, xmxMB: Number(inst.memoryMax) || ctx.settings.get('memoryMax'), javaMajor, jarMB: memInfo?.jarMB ?? null, oom: entry.oom });
             if (session) memSessions = gclog.addSession(cur?.memSessions, session);
-            memLog?.write('memory', `${inst.name}: ${why}`);
+            memLog?.write('memory', `${inst.name}: ${why}${entry.oomLine ? ` · out of memory seen in: ${entry.oomLine}` : ''}`);
           } catch (e) { memLog?.write('memory', `${inst.name}: reading the GC log failed: ${e.message}`); }
           if (cur) await instances.update(id, { playtimeMs: (cur.playtimeMs || 0) + playedMs, ...(memSessions ? { memSessions } : {}) });
           else if (memSessions) memLog?.write('memory', `${inst.name}: the instance is gone, session not saved`);
