@@ -48,7 +48,7 @@ async function openWindow({ templates: names = [], cf = false } = {}) {
     'template:checkMods': (mods, t) => templates.checkMods(mods, t),
     'template:plan': (id, t) => templates.plan(id, t),
   };
-  const page = openPage(['helpers.js', 'dialogs.js', 'newtemplate.js', 'templates.js'], {
+  const page = openPage(['helpers.js', 'dialogs.js', 'searchpages.js', 'newtemplate.js', 'templates.js'], {
     call: async (channel, ...args) => { asked.push(channel); if (!handlers[channel]) throw new Error(`The window asked for ${channel}`); return JSON.parse(JSON.stringify(await handlers[channel](...args) ?? null)); },
     globals: { state: { settings: {} }, loadMcVersions: async () => handlers['mc:versions'](), go() {}, matchMedia: () => ({ matches: false }) },
   });
@@ -99,6 +99,56 @@ test('"New template…" is the last option, opens as a step in the same window, 
   await w.press('Back');
   assert.equal(w.dropdown().value, one);
   assert.ok(w.page.button('Create'));
+});
+
+test('Back goes one step at a time: each way to the three choices, those to the New instance form as it was left', async () => {
+  const w = await openWindow({ templates: ['One', 'Two'] });
+  await w.press('Template');
+  const two = (await w.templates.list()).find((t) => t.name === 'Two').id;
+  await w.pick(w.dropdown(), two);
+  await w.page.button('NeoForge').click();
+  await w.page.settle();
+  await w.type(w.field('Name'), 'My world');
+  const title = () => w.page.all('h2').at(-1).textContent;
+  const form = () => [title(), w.dropdown()?.value, w.field('Name').value, w.page.all('button.on').map((b) => b.textContent)];
+  const left = form();
+  assert.deepEqual(left, ['New instance', two, 'My world', ['Template', 'NeoForge']]);
+  const atChoices = (why) => {
+    assert.equal(title(), 'New template', why);
+    assert.match(w.page.text(), /Make a template from:/, why);
+    assert.deepEqual(w.page.all('.tpl-way').map((b) => b.querySelector('.i-title').textContent), WAYS, why);
+    assert.equal(w.dropdown(), undefined, why);
+  };
+  const esc = async () => { await w.page.document.fire('keydown', { key: 'Escape' }); await w.page.settle(); };
+  for (const [name, back] of [['Back', () => w.press('Back')], ['Esc', esc]]) {
+    await w.pick(w.dropdown(), '+new');
+    for (const way of WAYS) {
+      await w.press(way);
+      assert.match(title(), /^New template from/);
+      await back();
+      atChoices(`${name} from "${way}"`);
+    }
+    await back();
+    assert.deepEqual(form(), left, `${name} on the three choices`);
+  }
+  await w.pick(w.dropdown(), '+new');
+  await w.press(WAYS[2]);
+  await w.press('Cancel');
+  assert.deepEqual(form(), left, 'Cancel leaves all the steps at once');
+  assert.equal((await w.templates.list()).length, 2, 'nothing was saved');
+});
+
+test('without templates the three choices are in the form itself, so Back from each way returns there', async () => {
+  const w = await openWindow();
+  await w.press('Template');
+  await w.type(w.field('Name'), 'My world');
+  for (const way of WAYS) {
+    await w.press(way);
+    await w.press('Back');
+    assert.equal(w.page.all('.tpl-way').length, 3, way);
+    assert.equal(w.field('Name').value, 'My world');
+    assert.ok(w.page.button('Create'));
+  }
 });
 
 test('from one of your instances: the same rules as Save as template, then picked with its own loader and version', async () => {
@@ -231,6 +281,157 @@ test('picked mods are checked again when the loader or version changes: marked a
   assert.equal(asked, before, 'a choice checked before is not asked again');
 });
 
+// ---- long result lists: 20 per site and page, loaded while scrolling
+const hit = (source, n, extra = {}) => ({ source, id: `${source[0]}${n}`, slug: `${source[0]}-mod-${n}`, title: `${source[0]} mod ${n}`, type: 'mod', summary: '', icon: null, ...extra });
+/** Answers searches with made-up lists; asked() is what was searched for. */
+function longSearch(w, totals = { modrinth: 45, curseforge: 25 }, change = (r) => r) {
+  const params = [];
+  w.handlers['browse:search'] = (p) => {
+    params.push(p);
+    const hits = Object.entries(totals).flatMap(([s, t]) => Array.from({ length: Math.max(0, Math.min(p.pageSize, t - p.page * p.pageSize)) }, (_, i) => hit(s, p.page * p.pageSize + i)));
+    return change({ hits, totals, warnings: [], searched: Object.keys(totals) }, p);
+  };
+  const box = () => w.page.all('.list').find((l) => l.listeners.scroll);
+  return {
+    params, box,
+    titles: () => box().querySelectorAll('.i-title').map((t) => t.textContent),
+    /** Scrolls; the stand-in page has no layout, so the sizes are given. 60px per row. */
+    async scroll(top) {
+      const b = box();
+      Object.defineProperty(b, 'scrollHeight', { configurable: true, get: () => 60 * b.querySelectorAll('.item').length });
+      Object.assign(b, { clientHeight: 163, scrollTop: top });
+      const done = b.fire('scroll');
+      return { tail: b.textContent.match(/Loading more…|No more results/)?.[0] || null, done: async () => { await done; await w.page.settle(); } };
+    },
+    async toEnd() { const s = await this.scroll(60 * box().querySelectorAll('.item').length - 163); await s.done(); return s.tail; },
+  };
+}
+
+for (const [way, label] of [[2, 'mods'], [1, 'modpacks']]) {
+  test(`searching ${label}: more results load near the bottom, from both sites, until there are no more`, async () => {
+    const w = await openWindow();
+    const s = longSearch(w);
+    await w.press('Template');
+    await w.press(WAYS[way]);
+    assert.equal(s.titles().length, 40);
+    assert.doesNotMatch(s.box().textContent, /No more results|Loading more/);
+    await (await s.scroll(300)).done();
+    assert.equal(s.params.length, 1, 'not near the bottom yet');
+    const near = await s.scroll(2100);
+    assert.equal(near.tail, 'Loading more…');
+    await s.box().fire('scroll'); // scrolling on while it loads does not ask twice
+    await near.done();
+    assert.deepEqual(s.params.map((p) => p.page), [0, 1]);
+    assert.equal(s.titles().length, 65, 'the end of CurseForge, and 20 more from Modrinth');
+    assert.equal(s.box().scrollTop, 2100, 'the list stays where it was');
+    await s.toEnd();
+    assert.equal(s.titles().length, 70);
+    assert.equal(new Set(s.titles()).size, 70);
+    assert.match(s.box().textContent, /No more results$/);
+    await s.toEnd();
+    assert.deepEqual(s.params.map((p) => p.page), [0, 1, 2], 'and then it stops');
+    assert.ok(s.params.every((p) => p.sources.length === 2));
+  });
+}
+
+test('a new search text, sort, loader or version starts again from the top, and later pages keep the filter', async () => {
+  const w = await openWindow();
+  const s = longSearch(w);
+  await w.press('Template');
+  await w.press(WAYS[2]);
+  const search = w.page.all('input').find((i) => /Search mods/.test(i.getAttribute('placeholder')));
+  const steps = [
+    [() => w.type(search, 'map'), { query: 'map' }],
+    [() => w.pick(w.combo('Sort by'), 'updated'), { sort: 'updated' }],
+    [() => w.pick(w.combo('Mod loader'), 'neoforge'), { loader: 'neoforge' }],
+    [() => w.pick(w.combo('Minecraft version'), '1.21.1'), { gameVersion: '1.21.1' }],
+  ];
+  const now = { query: '', sort: 'relevance', loader: 'fabric', gameVersion: '26.1.2' };
+  for (const [change, what] of steps) {
+    await s.toEnd();
+    Object.assign(now, what);
+    await change();
+    s.box().clientHeight = 0; // no layout until the next scroll
+    assert.equal(s.box().scrollTop, 0);
+    assert.equal(s.titles()[0], 'm mod 0');
+    for (const page of [0, 1]) {
+      const p = s.params.filter((x) => Object.keys(now).every((k) => x[k] === now[k]) && x.page === page);
+      if (!page) { assert.equal(p.length, 1); await s.toEnd(); } else assert.equal(p.length, 1, 'the next page has the same filter');
+    }
+  }
+  assert.deepEqual(w.combo('Sort by').children.map((o) => o.textContent), ['Relevance', 'Most downloads', 'Most followed', 'Recently updated', 'Newest']);
+});
+
+test('a next page that answers after a new search is dropped, and one that fails can be tried again', async () => {
+  const w = await openWindow();
+  let letGo;
+  let down = false;
+  const s = longSearch(w, { modrinth: 60 }, async (r, p) => {
+    if (p.page === 1 && p.sort === 'relevance') await new Promise((ok) => { letGo = ok; });
+    return down && p.page ? { hits: [], totals: {}, warnings: ['Modrinth: not reachable'], searched: ['modrinth'] } : r;
+  });
+  await w.press('Template');
+  await w.press(WAYS[2]);
+  const late = await s.scroll(1037);
+  await new Promise((r) => setTimeout(r, 10));
+  const sort = w.combo('Sort by');
+  sort.value = 'downloads'; await sort.fire('change');
+  await new Promise((r) => setTimeout(r, 10));
+  letGo();
+  await late.done();
+  assert.ok(s.params.some((p) => p.sort === 'downloads' && p.page === 0));
+  assert.equal(new Set(s.titles()).size, s.titles().length);
+  down = true;
+  const had = s.titles().length;
+  await s.toEnd();
+  assert.equal(s.titles().length, had, 'what was found stays');
+  assert.match(s.box().textContent, /Modrinth: not reachable/);
+  assert.doesNotMatch(s.box().textContent, /No more results/);
+  const asked = s.params.length;
+  await s.toEnd();
+  assert.equal(s.params.length, asked, 'scrolling does not keep asking');
+  down = false;
+  await w.press('Try again');
+  assert.ok(s.titles().length > had);
+});
+
+test('a mod whose other site turns up on a later page is one row, and counts as added', async () => {
+  const w = await openWindow();
+  const s = longSearch(w, { modrinth: 21, curseforge: 21 }, (r, p) => {
+    if (!p.page) r.hits[0] = hit('modrinth', 0, { title: 'Minimap', slug: 'minimap' });
+    else r.hits = [hit('modrinth', 1), hit('curseforge', 20, { title: 'Minimap (Fabric)', slug: 'the-minimap' }), hit('modrinth', 20)];
+    return r;
+  });
+  await w.press('Template');
+  await w.press(WAYS[2]);
+  await w.row('Minimap').querySelector('button').click();
+  await w.page.settle();
+  await s.toEnd();
+  assert.equal(s.titles().length, 41, 'no repeats');
+  const row = s.box().querySelectorAll('.item')[0];
+  assert.match(row.textContent, /Modrinth \+ CurseForge/);
+  assert.match(row.textContent, /Added/);
+});
+
+test('mods without a version for the choice come first in the list, and Remove still removes the right one', async () => {
+  const w = await openWindow();
+  w.handlers['template:checkMods'] = (mods, t) => mods.map((m) => ({ ...m, ok: t.mcVersion === '26.1.2' || m.projectId === 'AANobbMI' }));
+  await w.press('Template');
+  await w.press(WAYS[2]);
+  for (const title of ['Sodium', 'Lithium', 'Iris Shaders']) { await w.row(title).querySelector('button').click(); await w.page.settle(); }
+  const removers = () => w.page.all('button').filter((b) => /^Remove /.test(b.getAttribute('aria-label') || ''));
+  const order = () => removers().map((b) => b.getAttribute('aria-label').slice(7));
+  assert.deepEqual(order(), ['Sodium', 'Lithium', 'Iris Shaders']);
+  await w.pick(w.combo('Minecraft version'), '1.21.1');
+  assert.deepEqual(order(), ['Lithium', 'Iris Shaders', 'Sodium']);
+  await removers()[0].click();
+  await w.page.settle();
+  assert.deepEqual(order(), ['Iris Shaders', 'Sodium']);
+  await w.press('Save template');
+  const [t] = await w.templates.list();
+  assert.deepEqual(w.stored(t.id).content.mod.map((m) => m.title), ['Sodium', 'Iris Shaders'], 'saved in the order they were picked');
+});
+
 test('a slow answer for an earlier choice does not mark the new one, and a failed check is not "no version"', async () => {
   const w = await openWindow();
   await w.press('Template');
@@ -266,14 +467,15 @@ test('Cancel, Back, Esc and closing the window save nothing, also while a modpac
   for (const way of WAYS) for (const out of ['Cancel', 'Back']) {
     await open(way);
     await w.press(out);
+    if (out === 'Back') await w.press('Back'); // first to the three choices
     assert.equal(w.dropdown().value, before[0], `${out} returns to the template list`);
   }
   await open(WAYS[0]);
-  await w.page.document.fire('keydown', { key: 'Escape' });
+  for (let i = 0; i < 2; i++) await w.page.document.fire('keydown', { key: 'Escape' });
   assert.equal(w.dropdown().value, before[0], 'Esc goes back a step instead of closing the window');
   await unchanged('nothing saved');
 
-  for (const leave of [() => w.press('Back'), () => w.page.all('button').find((b) => b.getAttribute('title') === 'Close').click()]) {
+  for (const leave of [async () => { await w.page.button('Back').click(); await w.page.button('Back').click(); }, () => w.page.all('button').find((b) => b.getAttribute('title') === 'Close').click()]) {
     await open(WAYS[1]);
     await w.row('Lantern Pack').click();
     await w.page.settle();

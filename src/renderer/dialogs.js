@@ -276,7 +276,7 @@ async function newInstanceDialog(preset = {}) {
   call('template:list').catch(() => []).then((l) => { templates = l; if (startMode !== 'blank') setStart(startButton(), startMode); });
 
   // "New template…": the same window shows one step at a time instead of the fields. Nothing is saved until Save template, and
-  // Back, Cancel and Esc return to the template list.
+  // Back and Esc go back one step (to the three ways when they were a step of their own), Cancel returns to the fields.
   const stepBox = h('div', { class: 'tpl-step', hidden: true });
   const stepFoot = h('div', { class: 'm-foot', hidden: true });
   let step = null;
@@ -296,11 +296,16 @@ async function newInstanceDialog(preset = {}) {
     drawStart(); // the dropdown shows the template that was picked before
     $('select, button', templateWrap)?.focus();
   }
-  /** way: 'choose' (the three ways) or one of NEW_TEMPLATE_WAYS. */
-  function openStep(way) {
-    const mine = way === 'choose' ? { title: 'New template', el: [tplLabel('Make a template from:'), newTemplateChoices(openStep)] } : newTemplateStep(way, { loader, mc, versions }, () => refreshSave());
+  /** way: 'choose' (the three ways) or one of NEW_TEMPLATE_WAYS. fromChoose: it was picked in the 'choose' step, so Back returns there. */
+  function openStep(way, fromChoose = false) {
+    const mine = way === 'choose' ? { title: 'New template', el: [tplLabel('Make a template from:'), newTemplateChoices((w) => openStep(w, true))] } : newTemplateStep(way, { loader, mc, versions }, () => refreshSave());
     step = mine;
-    const back = h('button', { class: 'btn ghost sm tpl-back', type: 'button', onclick: closeStep }, icon('arrowLeft', 14), 'Back');
+    mine.back = () => {
+      if (!fromChoose) { closeStep(); return; }
+      openStep('choose');
+      stepBox.querySelectorAll('.tpl-way')[NEW_TEMPLATE_WAYS.findIndex((w) => w.id === way)]?.focus();
+    };
+    const back = h('button', { class: 'btn ghost sm tpl-back', type: 'button', onclick: mine.back }, icon('arrowLeft', 14), 'Back');
     const cancel = h('button', { class: 'btn ghost', type: 'button', onclick: closeStep }, 'Cancel');
     const save = mine.save ? h('button', { class: 'btn primary', type: 'button', onclick: saveStep }, icon('check'), 'Save template') : null;
     const busy = h('span', { class: 'grow row small muted', hidden: true }, h('div', { class: 'spinner', style: { width: '14px', height: '14px' } }), mine.busy || 'Saving…');
@@ -349,7 +354,7 @@ async function newInstanceDialog(preset = {}) {
   const m = modal({
     title: 'New instance',
     onClose: () => { gone = true; },
-    keepOpen: (why) => { if (!step) return false; if (why === 'esc' && !step.saving) closeStep(); return true; },
+    keepOpen: (why) => { if (!step) return false; if (why === 'esc' && !step.saving) step.back(); return true; },
     body: [
       stepBox,
       h('div', { class: 'field' }, h('span', { class: 'small muted', style: { fontWeight: 600 } }, 'Start from'), startSeg, templateWrap),

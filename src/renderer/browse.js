@@ -2,7 +2,7 @@
 // The Browse page and project details. Plain script: shares one global scope with the other src/renderer files (load order is in index.html).
 
 // ---------------------------------------------------------------- browse
-const browseState = { type: 'mod', query: '', gameVersion: '', loader: '', sort: 'relevance', sources: ['modrinth', 'curseforge'], page: 0, categories: [], environment: '' }; // categories: the picked merged categories' keys (a project must match all); environment: '' | 'client' | 'server'
+const browseState = { type: 'mod', query: '', gameVersion: '', loader: '', sort: 'relevance', sources: ['modrinth', 'curseforge'], categories: [], environment: '' }; // categories: the picked merged categories' keys (a project must match all); environment: '' | 'client' | 'server'
 let browseCategories = []; // the merged list for the current tab: [{ key, label, modrinth, curseforge }]
 
 // What the filter panel remembers between visits: which sections are collapsed and whether the panel is open on a narrow window.
@@ -41,7 +41,6 @@ async function renderBrowse(params, token) {
     browseState.loader = browseState.type === 'mod' ? (inst.loader?.type === 'vanilla' ? '' : inst.loader?.type) : '';
     if (browseState.type === 'modpack') browseState.type = 'mod';
   }
-  browseState.page = 0;
   const versions = await loadMcVersions();
   if (stale(token)) return;
   const bctx = {
@@ -57,24 +56,26 @@ async function renderBrowse(params, token) {
   const results = h('div', { class: 'results' });
   const more = h('div', { class: 'row', style: { justifyContent: 'center', marginTop: '16px' } });
   const warnBox = h('div');
+  const pager = searchPager();
   let searchTimer = null;
-  let lastHits = [];
 
   const doSearch = async (append = false) => {
     const myToken = token;
-    if (!append) { browseState.page = 0; results.replaceChildren(loading('Searching Modrinth & CurseForge…')); more.replaceChildren(); }
+    if (!append) { results.replaceChildren(loading('Searching Modrinth & CurseForge…')); more.replaceChildren(); }
     try {
-      const r = await call('browse:search', { ...browseState, categories: pickedCats().map((c) => ({ modrinth: c.modrinth, curseforge: c.curseforge })), environment: browseHasEnv() ? browseState.environment : '', pageSize: 20 });
-      if (stale(myToken)) return;
+      const r = await (append ? pager.next() : pager.start({ ...browseState, categories: pickedCats().map((c) => ({ modrinth: c.modrinth, curseforge: c.curseforge })), environment: browseHasEnv() ? browseState.environment : '' }));
+      if (!r || stale(myToken)) return;
       warnBox.replaceChildren(...r.warnings.map((w) => h('div', { class: 'notice warn' }, icon('alert'), w)));
-      if (!append) { results.replaceChildren(); lastHits = []; bctx.cards = []; }
-      lastHits.push(...r.hits);
-      if (!lastHits.length) results.replaceChildren(h('div', { class: 'empty' }, h('h2', null, 'No results'), h('div', null, 'Try another search or loosen the filters.')));
+      if (!append) {
+        bctx.cards = [];
+        results.replaceChildren(r.hits.length ? null : h('div', { class: 'empty' }, h('h2', null, 'No results'), h('div', null, 'Try another search or loosen the filters.')));
+      }
       for (const hit of r.hits) results.append(resultCard(hit, inst, bctx));
-      const anyMore = Object.values(r.totals).some((t) => t > (browseState.page + 1) * 20);
-      more.replaceChildren(anyMore ? h('button', { class: 'btn', type: 'button', onclick: () => { browseState.page++; doSearch(true); } }, 'Load more') : null);
+      more.replaceChildren(pager.hasMore() ? h('button', { class: 'btn', type: 'button', onclick: () => doSearch(true) }, 'Load more') : null);
     } catch (e) {
-      results.replaceChildren(h('div', { class: 'notice warn' }, icon('alert'), e.message));
+      if (stale(myToken)) return;
+      if (append) toast(e.message, 'error'); // what is already listed stays, and Load more tries that page again
+      else results.replaceChildren(h('div', { class: 'notice warn' }, icon('alert'), e.message));
     }
   };
 
@@ -264,7 +265,7 @@ async function renderBrowse(params, token) {
     h('div', { class: 'row wrap' }, h('div', { class: 'search' }, icon('search', 18), input), typeSeg),
     h('div', { class: 'filters' },
       select([{ value: '', label: 'All versions' }, ...versions.map((v) => ({ value: v.id, label: v.id }))], browseState.gameVersion, (v) => { browseState.gameVersion = v; doSearch(); }, { disabled: Boolean(inst) }),
-      select([{ value: 'relevance', label: 'Relevance' }, { value: 'downloads', label: 'Most downloads' }, { value: 'follows', label: 'Most followed' }, { value: 'updated', label: 'Recently updated' }, { value: 'newest', label: 'Newest' }], browseState.sort, (v) => { browseState.sort = v; doSearch(); }),
+      select(SEARCH_SORTS, browseState.sort, (v) => { browseState.sort = v; doSearch(); }),
       filtersBtn,
       h('div', { class: 'grow' }),
       srcToggle('modrinth'), srcToggle('curseforge')));

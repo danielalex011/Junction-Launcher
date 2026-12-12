@@ -4,42 +4,88 @@
 // Plain script: shares one global scope with the other src/renderer files (load order is in index.html).
 
 /**
- * The Browse search as a small list for use inside a window: both sites, newest question wins. `row(hit)` makes one result.
- * `popular`: with nothing typed, show the popular ones instead of "Type a name to search".
- * Returns { input, el, run() search again, redraw() draw the same results again }.
+ * The Browse search as a small list for use inside a window: both sites, newest question wins, more results as you scroll down.
+ * `row(hit)` makes one result. `popular`: with nothing typed, show the popular ones instead of "Type a name to search".
+ * Returns { input, sort (the order dropdown), bar (both on one line), el, run() search again from the top, redraw() draw the same results again }.
  */
 function miniSearch({ type, label, filters = () => ({}), row, popular = false, height = '260px' }) {
   const what = type === 'modpack' ? 'modpacks' : 'mods';
-  const box = h('div', { class: 'list', style: { maxHeight: height, overflow: 'auto' } });
-  const say = (text) => box.replaceChildren(h('div', { class: 'hint', style: { padding: '10px 12px' } }, text));
+  const pager = searchPager();
+  const hint = (text) => h('div', { class: 'hint', style: { padding: '10px 12px' } }, text);
+  const tail = h('div', { role: 'status' }); // always the last row: loading, the end, or what went wrong
   let timer = null;
-  let seq = 0;
-  let found = null;
+  let order = 'relevance';
+  let scrolled = 0; // where the list was, also while it is off the page (Change modpack)
+  let found = null; // { hits, warnings } of everything loaded so far
+  const say = (text) => box.replaceChildren(hint(text));
+  const warnings = () => found.warnings.map((w) => h('div', { class: 'hint', style: { padding: '8px 12px' } }, w));
   const draw = () => {
     if (!found) return;
-    const at = box.scrollTop;
-    const off = (found.warnings || []).map((w) => h('div', { class: 'hint', style: { padding: '8px 12px' } }, w));
-    if (found.hits.length) box.replaceChildren(...found.hits.map(row), ...off);
-    else { say(`No ${what} found.`); box.append(...off); }
-    box.scrollTop = at;
+    if (found.hits.length) box.replaceChildren(...found.hits.map(row), tail);
+    else { say(`No ${what} found.`); box.append(...warnings()); }
+    box.scrollTop = scrolled;
   };
+  const drawEnd = () => tail.replaceChildren(...warnings(), pager.hasMore() ? null : hint('No more results'));
+  const nearEnd = () => box.clientHeight > 0 && box.scrollHeight - box.scrollTop - box.clientHeight < 240;
+  /** Adds a page. A project whose other site's copy is already listed becomes one row for both, like within a page. */
+  const addHits = (hits) => {
+    const keys = (x) => [matchKey(x.title), matchKey(x.slug)].filter(Boolean);
+    const sites = (x) => [x, ...(x.alsoOn || [])];
+    const fresh = [];
+    for (const x of hits) {
+      const same = found.hits.find((y) => keys(y).some((k) => keys(x).includes(k)) && !sites(y).some((s) => sites(x).some((z) => z.source === s.source)));
+      if (same) same.alsoOn = [...(same.alsoOn || []), ...sites(x).map(({ source, id, slug, url, downloads }) => ({ source, id, slug, url, downloads }))];
+      else fresh.push(x);
+    }
+    found.hits.push(...fresh);
+    if (fresh.length < hits.length) draw();
+    else box.append(...fresh.map(row), tail);
+  };
+  const loadMore = async () => {
+    if (!found || !pager.hasMore() || tail.busy) return;
+    const mine = found;
+    tail.busy = true;
+    tail.replaceChildren(hint('Loading more…'));
+    try {
+      const r = await pager.next();
+      if (!r || found !== mine) return;
+      found.warnings = r.warnings;
+      addHits(r.hits);
+      drawEnd();
+    } catch (e) {
+      tail.failed = true; // wait for the button instead of asking again on every scroll
+      tail.replaceChildren(h('div', { class: 'row', style: { padding: '8px 12px' } }, h('span', { class: 'hint grow' }, e.message),
+        h('button', { class: 'btn sm', type: 'button', onclick: () => { tail.failed = false; loadMore(); } }, 'Try again')));
+    } finally { if (found === mine) tail.busy = false; }
+    onScroll(); // a page that added little may leave the end in sight
+  };
+  const onScroll = () => {
+    if (box.clientHeight > 0) scrolled = box.scrollTop;
+    if (!tail.failed && nearEnd()) loadMore();
+  };
+  const box = h('div', { class: 'list', style: { maxHeight: height, overflow: 'auto', overflowAnchor: 'none' }, onscroll: onScroll });
   const run = async () => {
-    const mine = ++seq;
+    clearTimeout(timer);
     const query = input.value.trim();
     found = null;
-    if (!query && !popular) { say('Type a name to search.'); return; }
+    tail.busy = false;
+    tail.failed = false;
+    if (!query && !popular) { pager.stop(); say('Type a name to search.'); return; }
     box.replaceChildren(loading('Searching…'));
     try {
-      const r = await call('browse:search', { type, query, gameVersion: '', loader: '', sort: 'relevance', sources: ['modrinth', 'curseforge'], page: 0, pageSize: 12, ...filters() });
-      if (mine !== seq) return;
+      const r = await pager.start({ type, query, gameVersion: '', loader: '', sort: order, sources: ['modrinth', 'curseforge'], ...filters() });
+      if (!r) return;
       found = r;
-      box.scrollTop = 0;
+      scrolled = 0;
+      drawEnd();
       draw();
-    } catch (e) { if (mine === seq) box.replaceChildren(h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'), e.message)); }
+      onScroll();
+    } catch (e) { box.replaceChildren(h('div', { class: 'notice warn', style: { margin: 0 } }, icon('alert'), e.message)); }
   };
-  const input = h('input', { type: 'text', placeholder: label, 'aria-label': label, oninput: () => { clearTimeout(timer); timer = setTimeout(run, 300); } });
+  const input = h('input', { type: 'text', class: 'grow', placeholder: label, 'aria-label': label, oninput: () => { clearTimeout(timer); timer = setTimeout(run, 300); } });
+  const sort = select(SEARCH_SORTS, order, (v) => { order = v; run(); }, { 'aria-label': 'Sort by' });
   run();
-  return { input, el: box, run, redraw: draw };
+  return { input, sort, bar: h('div', { class: 'row' }, input, sort), el: box, run, redraw: () => { draw(); onScroll(); } };
 }
 
 const tplLabel = (text) => h('span', { class: 'small muted', style: { fontWeight: 600 } }, text);
@@ -151,7 +197,7 @@ function packTemplateStep(changed) {
       avatar(x, 'sm'), h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis' }, x.title), h('div', { class: 'i-file ellipsis' }, `${hitSites(x)} · ${x.summary || ''}`))),
   });
   function draw() {
-    if (!hit) { body.replaceChildren(search.input, search.el); search.redraw(); return; }
+    if (!hit) { body.replaceChildren(search.bar, search.el); search.redraw(); return; }
     const sites = [hit, ...(hit.alsoOn || [])];
     body.replaceChildren(
       h('div', { class: 'field' }, tplLabel('Modpack'), h('div', { class: 'row', style: { gap: '10px' } }, avatar(hit, 'sm'), h('span', { class: 'grow ellipsis' }, hit.title),
@@ -206,7 +252,7 @@ function modsTemplateStep({ loader, mc, versions }, changed) {
     picked.push({ source: s.source, projectId: String(s.id), title: x.title, icon: x.icon || null });
     listChanged();
   };
-  const remove = (n) => { picked.splice(n, 1); listChanged(); };
+  const remove = (p) => { picked.splice(picked.indexOf(p), 1); listChanged(); };
   const removeBtn = (title, onclick) => h('button', { class: 'btn ghost icon', type: 'button', title: `Remove ${title}`, 'aria-label': `Remove ${title}`, onclick }, icon('trash', 14));
   const without = h('div', { class: 'tpl-warn small', role: 'status', hidden: true });
   const modNote = (p) => {
@@ -216,12 +262,14 @@ function modsTemplateStep({ loader, mc, versions }, changed) {
   };
   function drawPicked() {
     const at = listBox.scrollTop;
-    const n = picked.filter((p) => known.get(choiceKey(p)) === false).length;
+    const noVersion = (p) => known.get(choiceKey(p)) === false;
+    const n = picked.filter(noVersion).length;
+    const rows = [...picked.filter(noVersion), ...picked.filter((p) => !noVersion(p))]; // warnings first; saved in the order they were picked
     count.textContent = `In your template (${picked.length})`;
     without.hidden = !n;
     without.replaceChildren(icon('alert', 14), `${n} mod${n === 1 ? ' has' : 's have'} no version for this choice`);
     listBox.replaceChildren(...(picked.length
-      ? picked.map((p, n) => h('div', { class: 'item tpl-mod' }, avatar(p, 'sm'), h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis' }, p.title), modNote(p)), removeBtn(p.title, () => remove(n))))
+      ? rows.map((p) => h('div', { class: 'item tpl-mod' }, avatar(p, 'sm'), h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis' }, p.title), modNote(p)), removeBtn(p.title, () => remove(p))))
       : [h('div', { class: 'hint', style: { padding: '10px 12px' } }, 'No mods yet. Press Add next to a mod above.')]));
     listBox.scrollTop = at;
   }
@@ -239,7 +287,7 @@ function modsTemplateStep({ loader, mc, versions }, changed) {
       h('div', { class: 'field' }, tplLabel('Show mods for'), h('div', { class: 'row', style: { gap: '8px' } },
         select(Object.entries(LOADER).filter(([k]) => k !== 'vanilla').map(([value, label]) => ({ value, label })), loader, (v) => { loader = v; choose(); }, { 'aria-label': 'Mod loader' }),
         select(versions.map((v) => ({ value: v.id, label: `Minecraft ${v.id}` })), mc, (v) => { mc = v; choose(); }, { 'aria-label': 'Minecraft version' }))),
-      search.input, search.el,
+      search.bar, search.el,
       h('div', { class: 'field' }, h('div', { class: 'row wrap', style: { gap: '2px 12px' } }, h('span', { class: 'grow' }, count), without), listBox),
     ],
     focus: search.input,
