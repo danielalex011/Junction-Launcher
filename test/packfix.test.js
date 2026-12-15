@@ -113,10 +113,17 @@ const addon = (modId, uses) => withClasses(neoJar(modId, '1.0'), { [`net/ex/${mo
 
 /**
  * Two linked packs that both ship Render; the second pack's newer 2.0 is in use. The main pack's add-ons (`addons`) call
- * Render's old(); `newUser` adds a second-pack mod that calls neu() (so the main pack's 1.0 would break it).
+ * Render's old(); `newUser` adds a second-pack mod that calls neu() (so the main pack's 1.0 would break it). `chain`: that
+ * many mods both packs ship, Link1 needing Render, Link2 needing Link1 and so on: the main pack's 1.0 copies need 1.x of the
+ * one before, the second pack's 2.0 copies (the ones in use) need 2.0 or newer. Like Iris going with one Sodium line.
  */
-async function twoPacks({ addons = ['addone', 'addtwo'], newUser = true } = {}) {
+async function twoPacks({ addons = ['addone', 'addtwo'], newUser = true, chain = 0 } = {}) {
   const jars = { 'render-1.0.jar': render('1.0', ['old()V']), 'render-2.0.jar': render('2.0', ['neu()V']) };
+  const links = Array.from({ length: chain }, (_, i) => [`link${i + 1}`, i ? `link${i}` : 'render']);
+  for (const [id, before] of links) {
+    jars[`${id}-1.0.jar`] = neoJar(id, '1.0', [[before, '[1,2)']]);
+    jars[`${id}-2.0.jar`] = neoJar(id, '2.0', [[before, '[2,)']]);
+  }
   const ctx = await makeCtx([
     ['GET', /\/versions\?ids=/, () => ({ json: [] })], // no upload dates: the version numbers in the file names decide
     ['GET', /cdn\.modrinth\.com/, (url) => ({ body: jars[url.split('/').pop()] })],
@@ -137,6 +144,12 @@ async function twoPacks({ addons = ['addone', 'addtwo'], newUser = true } = {}) 
   const secondFiles = [file('render-2.0.jar', jars['render-2.0.jar'], 'RENDER')];
   const put = (name, buf, layer, projectId) => { fs.writeFileSync(path.join(mods, name), buf); return [name, layer, projectId, buf]; };
   const placed = [put('render-2.0.jar', jars['render-2.0.jar'], 'pack2', 'RENDER')];
+  for (const [id] of links) {
+    const P = id.toUpperCase();
+    mainFiles.push(file(`${id}-1.0.jar`, jars[`${id}-1.0.jar`], P));
+    secondFiles.push(file(`${id}-2.0.jar`, jars[`${id}-2.0.jar`], P));
+    placed.push(put(`${id}-2.0.jar`, jars[`${id}-2.0.jar`], 'pack2', P));
+  }
   for (const id of addons) { const b = addon(id, [[API, 'old()V']]); placed.push(put(`${id}.jar`, b, 'pack', id.toUpperCase())); mainFiles.push(file(`${id}.jar`, b, id.toUpperCase())); }
   if (newUser) { const b = addon('newer', [[API, 'neu()V']]); placed.push(put('newer.jar', b, 'pack2', 'NEWER')); secondFiles.push(file('newer.jar', b, 'NEWER')); }
   await instances.listContent(inst.id, 'mod');
@@ -211,10 +224,107 @@ test('fix screen renderer: groups, "Turn off" by default when nothing fits, reme
   const src = read('src/renderer/depfix.js');
   assert.match(src, /\(c\.kind === 'unsolved' \|\| c\.kind === 'code'\) && c\.options\.length\) return \{ off: c\.options\[0\]\.rel \}/);
   assert.match(src, /c\.best === 'swap'/, 'the other pack\'s copy is the default when it fixes more');
-  assert.match(src, /fixes \$\{g\.fixes\}/);
+  assert.match(src, /fixes \$\{fixes\}/);
   assert.match(src, /It would also break/);
   assert.match(src, /!c\.left && !c\.group/, 'remembered choices and group members are not listed on their own');
   assert.match(src, /New since the fix/);
   assert.match(read('src/core/content/depfix.js'), /risks: now\.risks\.filter\(\(r\) => !r\.accepted\)/);
 });
 
+
+test('fix screen: a pack copy that breaks a mod both packs ship is also offered with that pack\'s copy of it, first when it fixes most', async () => {
+  const s = await twoPacks({ newUser: false, chain: 1 });
+  const p = await s.fix.plan(s.id);
+  const g = p.choices.find((c) => c.kind === 'group');
+  assert.deepEqual(g.uses.map((u) => [u.title, u.via, u.also.map((a) => [a.title, a.from, a.to]), u.fixes, u.breaks.length]), [
+    ['Render', 'Main Pack', [['Link1', '2.0', '1.0']], 2, 0],
+    ['Render', 'Main Pack', [], 2, 1],
+  ], 'Render and Link1 together first: it fixes as much and breaks nothing');
+  assert.match(g.uses[1].breaks[0], /^Link1 needs Render/);
+  assert.deepEqual([g.best, g.fixes, g.breaks], ['swap', 2, []]);
+
+  const r = await s.fix.apply(s.id, { token: p.token, use: [g.uses[0].id] });
+  assert.deepEqual([r.remaining, r.fresh], [[], []]);
+  assert.deepEqual(fs.readdirSync(s.mods).sort(), ['addone.jar', 'addtwo.jar', 'link1-1.0.jar', 'render-1.0.jar']);
+  const idx = JSON.parse(fs.readFileSync(path.join(s.instances.instDir(s.id), 'content.json'), 'utf8')).files;
+  assert.deepEqual([layerOf(idx['mods/render-1.0.jar']), layerOf(idx['mods/link1-1.0.jar'])], ['pack', 'pack']);
+  const inst = await s.instances.get(s.id);
+  assert.deepEqual(Object.keys(inst.copyChoices).sort(), ['modrinth:LINK1', 'modrinth:RENDER'], 'both picks are kept on later updates');
+  await s.packs.undo(s.id, r.backup);
+  assert.deepEqual(fs.readdirSync(s.mods).sort(), ['addone.jar', 'addtwo.jar', 'link1-2.0.jar', 'render-2.0.jar']);
+});
+
+test('fix screen: the copies brought along stop after 3 more mods', async () => {
+  const three = (await twoPacks({ newUser: false, chain: 3 }));
+  const g3 = (await three.fix.plan(three.id)).choices.find((c) => c.kind === 'group');
+  assert.deepEqual(g3.uses.map((u) => [u.also.map((a) => a.title), u.breaks.length]), [[['Link1', 'Link2', 'Link3'], 0], [[], 1]]);
+  const four = (await twoPacks({ newUser: false, chain: 4 }));
+  const g4 = (await four.fix.plan(four.id)).choices.find((c) => c.kind === 'group');
+  assert.deepEqual(g4.uses.map((u) => [u.also.map((a) => a.title), u.breaks.length]), [[[], 1]], 'with a 4th still broken, only the copy alone is offered');
+});
+
+test('fix screen renderer: the copies together are named as one pick', () => {
+  const src = read('src/renderer/depfix.js');
+  assert.match(src, /Use \$\{packShort\(u\.via\)\}’s \$\{andList\(parts\.map/);
+  const fn = read('src/renderer/helpers.js').match(/function andList[\s\S]*?\r?\n}/)[0];
+  const andList = new Function(`${fn}; return andList;`)();
+  assert.deepEqual([andList(['Sodium']), andList(['Sodium', 'Iris']), andList(['A', 'B', 'C'])], ['Sodium', 'Sodium and Iris', 'A, B and C']);
+});
+
+test('Undo of a mod fix says what comes back, and only the newest fix is undone: an older one stays', async () => {
+  const s = await twoPacks({ newUser: false, chain: 1 });
+  const first = await s.fix.plan(s.id);
+  const g = first.choices.find((c) => c.kind === 'group');
+  await s.fix.apply(s.id, { token: first.token, use: [g.uses[0].id] }); // Render and Link1 from the main pack
+  // Something comes after it (here a second fix that puts the second pack's Link1 back by hand, like a pack update would).
+  const before = (await s.packs.history(s.id))[0];
+  assert.deepEqual([before.action, before.fix.back.map((t) => t.split(' ')[0]).sort(), before.fix.on, before.fix.removed], ['fix', ['Link1', 'Render'], [], 0]);
+  await new Promise((r) => setTimeout(r, 5)); // backups are named by the time
+  const later = { action: 'fix', layer: 'fix', fix: { added: [], removed: [{ rel: 'mods/addone.jar', entry: { title: 'Addone', versionName: '1.0' } }], turnedOff: ['mods/addtwo.jar'] } };
+  const stamp = await s.packs.fixBackup(s.id, later);
+  const hist = await s.packs.history(s.id);
+  assert.deepEqual(hist.map((x) => [x.stamp === stamp, x.canUndo]), [[true, true], [false, false]]);
+  assert.deepEqual(hist[0].fix, { back: ['Addone 1.0'], on: ['addtwo.jar'], removed: 0 });
+
+  const fn = read('src/renderer/pack.js').match(/function undoFixText[\s\S]*?\r?\n}/)[0];
+  const andList = (n) => (n.length > 1 ? `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}` : n.join(''));
+  const undoFixText = new Function('andList', 'ago', `${fn}; return undoFixText;`)(andList, () => '10 days ago');
+  assert.equal(undoFixText(hist[0], hist[1]), 'These come back as they were: Addone 1.0. Turned on again: addtwo.jar. Nothing else changes. The mod fix from 10 days ago stays: something changed after it, so it can’t be undone any more.');
+  assert.match(read('src/renderer/pack.js'), /undoFixText\(last, hist\.slice\(1\)\.find\(\(x\) => x\.action === 'fix'\)\)/);
+
+  // Undo of the newest fix leaves the older fix's files alone.
+  await s.packs.undo(s.id, stamp);
+  assert.deepEqual(fs.readdirSync(s.mods).sort(), ['addone.jar', 'addtwo.jar', 'link1-1.0.jar', 'render-1.0.jar']);
+  await assert.rejects(s.packs.undo(s.id, 'nope-0'), /no longer exists/);
+});
+
+test('fix screen window: a group with one problem shows that mod\'s own picks next to the other pack\'s copy, no "one by one"', async () => {
+  const { openPage } = require('./fakedom');
+  const s = await twoPacks({ addons: ['addone'] }); // one problem; the main pack's copy would break Newer
+  const page = openPage(['helpers.js', 'dialogs.js', 'depfix.js'], {
+    call: async (channel, ...args) => {
+      if (channel !== 'deps:plan') throw new Error(`The window asked for ${channel}`);
+      return JSON.parse(JSON.stringify(await s.fix.plan(...args)));
+    },
+    globals: { state: { settings: {} }, go() {}, matchMedia: () => ({ matches: false }) },
+  });
+  page.run(`modFixDialog({ id: '${s.id}', name: 'Two packs' })`);
+  await page.settle();
+  const text = page.text();
+  assert.match(text, /Addone 1\.0 uses something Render 2\.0 doesn't have/);
+  assert.match(text, /Use Main Pack’s copy of Render/);
+  assert.match(text, /Turn off Addone/);
+  assert.match(text, /Leave it for now/);
+  assert.doesNotMatch(text, /one by one|pick for each/);
+  const radios = page.all('input').filter((i) => i.getAttribute('type') === 'radio');
+  assert.equal(new Set(radios.map((r) => r.getAttribute('name'))).size, 1, 'one set of radios: the copy, or the mod\'s own picks');
+  const checked = () => radios.filter((r) => r.checked).length;
+  assert.equal(checked(), 1);
+  const off = page.all('label').find((l) => l.textContent.startsWith('Turn off Addone')).querySelector('input');
+  off.checked = true;
+  await off.fire('change', { target: off });
+  await page.settle();
+  const again = page.all('input').filter((i) => i.getAttribute('type') === 'radio');
+  assert.deepEqual(again.filter((r) => r.checked).map((r) => r.parentNode.textContent.slice(0, 15)), ['Turn off Addone']);
+  assert.doesNotMatch(read('src/renderer/depfix.js'), /you pick for each below/);
+});

@@ -530,14 +530,23 @@ function discouraged(files, env) {
   return [...out.values()];
 }
 
+/** A version without its build part ("1.8.14-beta.1+mc1.21.1" -> "1.8.14-beta.1"). */
+const plainVersion = (v) => String(v || '').replace(/\+.*$/, '');
+
 /** One plain sentence per problem. */
 function problemText(p) {
-  const own = p.dep?.known ? ` Junction knows this; ${p.by.name} doesn't say it itself.` : '';
+  if (p.dep?.known && (p.kind === 'missing' || p.kind === 'version')) {
+    // Junction's own note (modknow.js): the mod says nothing, so the sentence says which line of the other mod it goes with.
+    const line = /^\d+(\.\d+)*\.x$/.test(p.dep.range) ? p.dep.range.slice(0, -2) : rangeText(p.dep).replace(/^version /, '');
+    const other = p.kind === 'version' ? p.have.name : p.modId;
+    const now = p.kind === 'version' ? `${plainVersion(p.have.version)} is installed` : `${other} isn't installed`;
+    return `${p.by.name} ${plainVersion(p.by.version)} only works with ${other} ${line}, but ${now}.`;
+  }
   if (p.kind === 'duplicate') return `${p.name} is installed twice (${p.rels.map((r) => r.replace(/^mods\//, '')).join(' and ')}).`;
-  if (p.kind === 'missing') return `${p.by.name} needs ${p.dep.any ? p.dep.any.map((d) => d.modId).join(' or ') : `${p.modId} (${rangeText(p.dep)})`}, which isn't installed.${own}`;
+  if (p.kind === 'missing') return `${p.by.name} needs ${p.dep.any ? p.dep.any.map((d) => d.modId).join(' or ') : `${p.modId} (${rangeText(p.dep)})`}, which isn't installed.`;
   if (p.kind === 'incompatible') return `${p.by.name} doesn't work together with ${p.have.name}.`;
   if (p.kind === 'discouraged') return `${p.by.name} advises against using it with ${p.have.name}${p.dep.reason ? `: ${String(p.dep.reason).replace(/\.?\s*$/, '')}` : ''}.`;
-  return `${p.by.name} needs ${p.have.name} ${rangeText(p.dep)}, but ${p.have.version} is ${p.have.rel ? 'installed' : 'what this instance uses'}.${own}`;
+  return `${p.by.name} needs ${p.have.name} ${rangeText(p.dep)}, but ${p.have.version} is ${p.have.rel ? 'installed' : 'what this instance uses'}.`;
 }
 
 module.exports = { mavenCompare, inMaven, inFabric, inQuilt, satisfies, tooOld, rangeText, tomlTables, readJar, modsFor, jarLoaders, jarMisfit, CONNECTOR_IDS, collect, checkMods, discouraged, problemText };

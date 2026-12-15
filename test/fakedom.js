@@ -11,6 +11,7 @@ class FakeNode {
 class FakeText extends FakeNode {
   constructor(text) { super(); this.nodeValue = text; }
   get textContent() { return this.nodeValue; }
+  set textContent(t) { this.nodeValue = String(t); }
 }
 class FakeElement extends FakeNode {
   constructor(tag) {
@@ -26,6 +27,7 @@ class FakeElement extends FakeNode {
     };
   }
   get children() { return this.childNodes.filter((c) => c instanceof FakeElement); }
+  get lastChild() { return this.childNodes.at(-1) || null; }
   get lastElementChild() { return this.children.at(-1) || null; }
   get textContent() { return this.childNodes.map((c) => c.textContent).join(''); }
   set textContent(t) { this.replaceChildren(new FakeText(String(t))); }
@@ -47,6 +49,13 @@ class FakeElement extends FakeNode {
   focus() {}
   matches(sel) {
     return sel.split(',').some((one) => {
+      // "a b": this matches b and has an ancestor that matches a.
+      const parts = one.trim().split(/\s+/);
+      if (parts.length > 1) {
+        if (!this.matches(parts.at(-1))) return false;
+        for (let e = this.parentNode; e instanceof FakeElement; e = e.parentNode) if (e.matches(parts.slice(0, -1).join(' '))) return true;
+        return false;
+      }
       const m = /^([\w-]*)((?:[.#][\w-]+)*)$/.exec(one.trim());
       if (!m) throw new Error(`fakedom: unsupported selector "${sel}"`);
       return (!m[1] || m[1].toUpperCase() === this.tagName) && (m[2].match(/[.#][\w-]+/g) || []).every((p) => (p[0] === '#' ? this.id === p.slice(1) : this.classList.contains(p.slice(1))));

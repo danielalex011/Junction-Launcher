@@ -158,29 +158,47 @@ async function modFixDialog(inst, { afterChange = false } = {}) {
   const radio = (c, label, sub, value, extra = null) => h('label', { class: 'ps-choice' },
     h('input', { type: 'radio', name: `modfix-${c.id}`, checked: JSON.stringify(picked.get(c.id)) === JSON.stringify(value), onchange: () => { picked.set(c.id, value); drawPicks(); sync(); } }),
     h('div', null, h('div', { class: 'i-title' }, label), sub ? h('div', { class: 'muted small' }, sub) : null, extra));
-  const choice = (c) => {
+  // A choice's own picks: another version, turning a mod off, or leaving it. `pick` makes the radios set something else
+  // (a group with one problem shows its member's picks itself).
+  const picksOf = (c, pick = radio) => {
     let leave = 'The game won’t start while this is unsolved, so Junction keeps telling you before Play.';
     if (c.kind === 'code') leave = c.left ? 'You chose this before. Junction doesn’t ask about it before Play.' : 'The game may crash or get stuck while loading. Junction won’t ask about it before Play again unless these mods change.';
-    return h('div', { class: 'modfix-choice' },
-      c.texts.map((t) => h('div', { class: 'i-title' }, t)),
-      c.kind === 'unsolved' || (c.kind === 'code' && !c.uses.length) ? h('div', { class: 'muted small' }, 'Junction found no version that fits. Turning the mod off lets the rest work.') : null,
-      c.uses.map((u) => radio(c, `Change ${u.title}`, versionText(u), { use: u.id })),
-      c.options.map((o) => radio(c, `Turn off ${o.title}`,
+    return [
+      ...c.uses.map((u) => pick(c, `Change ${u.title}`, versionText(u), { use: u.id })),
+      ...c.options.map((o) => pick(c, `Turn off ${o.title}`,
         `${packShort(o.from)}${o.also.length ? ` · also turns off ${o.also.map((a) => a.title).join(', ')}, which need${o.also.length === 1 ? 's' : ''} it` : ''}`, { off: o.rel })),
-      radio(c, 'Leave it for now', leave, { leave: true }));
+      pick(c, 'Leave it for now', leave, { leave: true }),
+    ];
   };
+  const choice = (c) => h('div', { class: 'modfix-choice' },
+    c.texts.map((t) => h('div', { class: 'i-title' }, t)),
+    c.kind === 'unsolved' || (c.kind === 'code' && !c.uses.length) ? h('div', { class: 'muted small' }, 'Junction found no version that fits. Turning the mod off lets the rest work.') : null,
+    picksOf(c));
   // Problems with one cause: the other pack's copy of that mod once at the top, then each problem on its own.
   const groupBox = (g, members) => {
     const n = members.length;
     const swapped = Boolean(picked.get(g.id)?.use);
+    // One problem: nothing to do "one by one". Its own picks sit next to the other pack's copy, as radios of the same group.
+    const one = n === 1 ? members[0] : null;
+    const memberPick = (c, label, sub, value) => h('label', { class: 'ps-choice' },
+      h('input', { type: 'radio', name: `modfix-${g.id}`, checked: !swapped && JSON.stringify(picked.get(c.id)) === JSON.stringify(value), onchange: () => { picked.set(g.id, { separate: true }); picked.set(c.id, value); drawPicks(); sync(); } }),
+      h('div', null, h('div', { class: 'i-title' }, label), sub ? h('div', { class: 'muted small' }, sub) : null));
     return h('div', { class: 'modfix-choice modfix-group' },
-      h('div', { class: 'i-title' }, `${n} ${n === 1 ? 'mod uses' : 'mods use'} something ${g.cause}${g.causeVersion ? ` ${g.causeVersion}` : ''} doesn’t have`),
-      g.uses.map((u) => radio(g, `Use ${packShort(u.via)}’s copy of ${u.title}`,
-        `${u.from} → ${u.to} · from ${packShort(u.via)} · fixes ${g.fixes} ${g.fixes === 1 ? 'problem' : 'problems'}`, { use: u.id },
-        g.breaks.length ? h('div', { class: 'warn small modfix-breaks' }, icon('alert', 13), `It would also break: ${g.breaks.slice(0, 3).join(' ')}${g.breaks.length > 3 ? ` And ${g.breaks.length - 3} more.` : ''}`)
-          : h('div', { class: 'faint small' }, 'Nothing else breaks with it.'))),
-      g.uses.length ? radio(g, 'Fix them one by one', g.separate ? `Versions that fit fix ${g.separate} of the ${g.keys.length} problems; you pick for each below.` : 'Junction found no version that fits for these; you pick for each below.', { separate: true }) : null,
-      swapped ? null : h('div', { class: 'modfix-members' }, members.map(choice)));
+      h('div', { class: 'i-title' }, one ? one.texts.join(' ') : `${n} mods use something ${g.cause}${g.causeVersion ? ` ${g.causeVersion}` : ''} doesn’t have`),
+      g.uses.map((u) => {
+        // One pack's copy, or that pack's copies of it and of the mods it would otherwise break.
+        const fixes = u.fixes ?? g.fixes;
+        const breaks = u.breaks || g.breaks;
+        const parts = [u, ...(u.also || [])];
+        const label = parts.length > 1 ? `Use ${packShort(u.via)}’s ${andList(parts.map((x) => x.title))}` : `Use ${packShort(u.via)}’s copy of ${u.title}`;
+        const steps = parts.length > 1 ? parts.map((x) => `${x.title} ${x.from} → ${x.to}`).join(', ') : `${u.from} → ${u.to}`;
+        return radio(g, label, `${steps} · from ${packShort(u.via)} · fixes ${fixes} ${fixes === 1 ? 'problem' : 'problems'}`, { use: u.id },
+          breaks.length ? h('div', { class: 'warn small modfix-breaks' }, icon('alert', 13), `It would also break: ${breaks.slice(0, 3).join(' ')}${breaks.length > 3 ? ` And ${breaks.length - 3} more.` : ''}`)
+            : h('div', { class: 'faint small' }, 'Nothing else breaks with it.'));
+      }),
+      one ? picksOf(one, memberPick) : null,
+      !one && g.uses.length ? radio(g, 'Fix them one by one', g.separate ? `Versions that fit fix ${g.separate} of the ${g.keys.length} problems; you pick for each one.` : 'Junction found no version that fits for these; you pick what happens to each one.', { separate: true }) : null,
+      swapped || one ? null : h('div', { class: 'modfix-members' }, members.map(choice)));
   };
   const picks = h('div');
   // Choices you decided about before stay under "Remembered choices" until you reset them there.

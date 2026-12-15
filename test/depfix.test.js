@@ -562,7 +562,7 @@ test('warnings waved through by an earlier build (only the keys were saved) are 
 test('Iris and Sodium: Iris says nothing, Junction knows which line goes with which', async () => {
   const there = (iris, sodium, deps = []) => files(neoJar('iris', iris, deps), neoJar('sodium', sodium));
   const wrong = checkMods(there('1.8.12+mc1.21.1', '0.8.13+mc1.21.1'), env);
-  assert.deepEqual(wrong.map(problemText), ['Iris needs Sodium version 0.6.x, but 0.8.13+mc1.21.1 is installed. Junction knows this; Iris doesn\'t say it itself.']);
+  assert.deepEqual(wrong.map(problemText), ['Iris 1.8.12 only works with Sodium 0.6, but 0.8.13 is installed.']);
   assert.deepEqual(checkMods(there('1.8.12+mc1.21.1', '0.6.13+mc1.21.1'), env), []);
   assert.deepEqual(checkMods(there('1.8.14-beta.1+mc1.21.1', '0.8.13+mc1.21.1'), env), []);
   assert.deepEqual(checkMods(there('1.8.12+mc1.21.1', '0.8.13+mc1.21.1', [['sodium', '[0.8,)']]), env), [], 'a mod that says it itself is believed');

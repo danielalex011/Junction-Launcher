@@ -137,7 +137,7 @@ function packHero(inst, token) {
       class: 'btn sm ghost', type: 'button', title: fix ? `Puts back the files the mod fix changed (${ago(last.date)}).` : `Puts back the mods, configs and settings from before the ${what} (${ago(last.date)}).`,
       onclick: async () => {
         if (fix) {
-          if (!(await confirmDialog('Undo the mod fix?', `The files the fix replaced come back, what it added is removed, and the mods it turned off are on again. Nothing else changes.`, 'Undo'))) return;
+          if (!(await confirmDialog(`Undo the mod fix from ${ago(last.date)}?`, undoFixText(last, hist.slice(1).find((x) => x.action === 'fix')), 'Undo'))) return;
           try { await undoModFix(inst, last.stamp); } catch (e) { toast(e.message, 'error'); }
           return;
         }
@@ -150,6 +150,22 @@ function packHero(inst, token) {
 }
 
 // ---------------------------------------------------------------- content: sub-tabs + the list
+/**
+ * What "Undo mod fix" puts back: only the newest fix's own files. An older fix stays when something came after it (a pack
+ * update), and the text says so, so nobody expects its files back too.
+ */
+function undoFixText(last, older) {
+  const f = last.fix;
+  const parts = [];
+  if (f?.back.length) parts.push(`These come back as they were: ${andList(f.back)}.`);
+  if (f?.on.length) parts.push(`Turned on again: ${andList(f.on)}.`);
+  if (f?.removed) parts.push(`${f.removed === 1 ? 'The file it added is' : `The ${f.removed} files it added are`} removed.`);
+  if (!f) parts.push('The files the fix replaced come back, what it added is removed, and the mods it turned off are on again.');
+  parts.push('Nothing else changes.');
+  if (older) parts.push(`The mod fix from ${ago(older.date)} stays: something changed after it, so it can’t be undone any more.`);
+  return parts.join(' ');
+}
+
 async function renderPackContent(inst, sub, root, token) {
   const counts = await call('content:counts', inst.id).catch(() => ({}));
   if (stale(token)) return;

@@ -162,6 +162,11 @@ function packShort(name) {
   return short.length >= 3 ? short : full;
 }
 
+/** Names as words: "A", "A and B", "A, B and C". */
+function andList(names) {
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join('');
+}
+
 function isCombined(inst) { return Boolean(inst?.linked && (inst?.template?.name || inst?.pack2?.name)); }
 
 /** Which layer a content item is in: 'pack' (the main linked pack), 'pack2' (the second linked pack) or 'mine'. Same rule as core/instances.js. */

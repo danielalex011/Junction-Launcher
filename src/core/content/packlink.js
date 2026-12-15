@@ -1064,7 +1064,13 @@ class PackLink {
       const rec = await readJson(path.join(this.backupsDir(instId), name, 'pack-backup.json'), null);
       if (!rec) continue;
       const both = rec.layer === 'both' ? { packName2: rec.packName2 || null, from2: tidyVersion(rec.from2), to2: tidyVersion(rec.to2) } : {};
-      out.push({ stamp: rec.stamp, date: rec.date, action: rec.action, layer: rec.layer || 'pack', packName: rec.packName || null, from: tidyVersion(rec.from), to: tidyVersion(rec.to), ...both, canUndo: !out.length });
+      // A mod fix says what Undo puts back: only that fix's files, not an earlier fix's.
+      const fix = rec.action === 'fix' && rec.fix ? {
+        back: (rec.fix.removed || []).map(({ rel, entry }) => [entry?.title || path.basename(rel), entry?.versionName].filter(Boolean).join(' ')),
+        on: (rec.fix.turnedOff || []).map((rel) => path.basename(rel)),
+        removed: Math.max(0, (rec.fix.added || []).length - (rec.fix.removed || []).length),
+      } : null;
+      out.push({ stamp: rec.stamp, date: rec.date, action: rec.action, layer: rec.layer || 'pack', packName: rec.packName || null, from: tidyVersion(rec.from), to: tidyVersion(rec.to), ...both, ...(fix ? { fix } : {}), canUndo: !out.length });
     }
     return out;
   }

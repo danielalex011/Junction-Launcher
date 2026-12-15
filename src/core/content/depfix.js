@@ -27,6 +27,7 @@ const CACHE_FORMAT = 3; // 2: Quilt dependencies and Fabric "conflicts" are read
 const CODE_FORMAT = 2; // what the code check remembers about a mods folder
 const MAX_TRIES = 10; // versions of one mod that are downloaded and read before giving up
 const MAX_CHANGES = 40;
+const MAX_PARTNERS = 3; // other mods the Fix screen swaps along with a linked pack's copy that would break them
 const STALE = 'This review is out of date. Nothing was changed. Open it again.';
 const RANK = { release: 0, beta: 1, alpha: 2 };
 const sha = (s) => String(s || '').toLowerCase();
@@ -538,24 +539,28 @@ class DepFix {
       out.push({ id: `code:${rel}`, kind: 'code', keys: list.map((h) => h.key), texts, options: [this.option(run, rel)], uses, cause: to });
     }
     // Problems with the same cause (the mod that is missing something) go together. When both linked packs ship that mod,
-    // the group offers the other pack's copy of it once, with how many problems it fixes and what it would break.
+    // the group offers the other pack's copy of it once, with how many problems it fixes and what it would break; when it
+    // breaks mods that pack also ships, also that pack's copies of those together with it. The one that fixes most goes first.
     const byCause = new Map();
     for (const c of out) if (c.cause) byCause.set(c.cause, [...(byCause.get(c.cause) || []), c]);
     const groups = [];
     for (const [to, members] of byCause) {
-      const swap = await this.otherCopy(run, to, hits.filter((h) => h.to === to), members.flatMap((m) => m.texts), known, report);
+      const swaps = await this.otherCopy(run, to, hits.filter((h) => h.to === to), members.flatMap((m) => m.texts), known, report);
+      const swap = swaps[0];
       if (members.length < 2 && !swap) continue;
       const id = `cause:${to}`;
       const node = run.virtual.get(to);
       // A member's own fix that is that very copy is the group's option, not a second one.
-      if (swap) for (const m of members) m.uses = m.uses.filter((u) => !(u.rel === swap.change.rel && sha(u.c.sha1) === sha(swap.change.c.sha1)));
+      if (swap) for (const m of members) m.uses = m.uses.filter((u) => !(u.rel === swap.rel && sha(u.c.sha1) === sha(swap.c.sha1)));
       // What fixing them one by one does: the members that have a version that fits.
       const separate = members.filter((m) => m.uses.length).reduce((n, m) => n + m.keys.length, 0);
       for (const m of members) m.group = id;
+      const score = (u) => u.fixes - u.breaks.length;
+      swaps.sort((a, b) => score(b) - score(a));
       groups.push({
         id, kind: 'group', cause: node.title, causeVersion: modsFor(node.jar, run.env)?.[0]?.version || '', keys: members.flatMap((m) => m.keys),
-        texts: [], options: [], uses: swap ? [swap.change] : [], fixes: swap?.fixes || 0, breaks: swap?.breaks || [], separate,
-        best: swap && swap.fixes - swap.breaks.length > separate ? 'swap' : 'separate',
+        texts: [], options: [], uses: swaps, fixes: swaps[0]?.fixes || 0, breaks: swaps[0]?.breaks || [], separate,
+        best: swaps.length && score(swaps[0]) > separate ? 'swap' : 'separate',
       });
     }
     return [...groups, ...out];
@@ -563,51 +568,115 @@ class DepFix {
 
   /**
    * The other linked pack's copy of the mod at `rel` (only when both packs ship it and the copy here is one of theirs), tried
-   * in the folder: { change, fixes: how many of `hits` it fixes, breaks: [text] what it would newly break }. null when there
-   * is no such copy, Junction can't fetch it, or it fixes none of them.
+   * in the folder. Returns the changes to offer, best first by nothing: the copy alone, and, when it breaks mods that pack
+   * also ships, the copy together with that pack's copies of those (up to MAX_PARTNERS more), when that breaks less. Each
+   * change has `fixes` (how many of `hits` it fixes) and `breaks` ([text] what it would newly break). [] when there is no
+   * such copy, Junction can't fetch it, or it fixes none of them.
    */
   async otherCopy(run, rel, hits, why, known, report) {
     const node = run.virtual.get(rel);
     const entry = node ? run.entries[node.origin] || node.entry : null;
     const key = entry ? entryKey(entry) : null;
-    if (!key) return null;
+    if (!key) return [];
     const shipped = run.lists.map((list) => [list, list.files.find((f) => projectKey(f) === key)]).filter(([, f]) => f);
-    if (shipped.length < 2) return null;
+    if (shipped.length < 2) return [];
     const here = layerOf(entry);
     const pick = shipped.find(([list, f]) => list.layer !== here && sha(f.sha1) !== sha(entry.sha1) && f.urls?.length);
-    if (!pick) return null;
-    const c = this.packCandidate(pick[1], pick[0]);
-    report(null, `Trying ${pick[0].name}’s copy of ${node.title}`);
-    let file; let jar; let size;
-    try { file = await this.fetch(c); jar = readJar(file); size = await stamp(file); } catch (e) {
-      if (e instanceof CancelledError || e?.name === 'CancelledError') throw e;
-      run.warnings.add(`Couldn't download ${c.filename}: ${describeError(e)}`);
-      return null;
+    if (!pick) return [];
+    const list = pick[0];
+    report(null, `Trying ${list.name}’s copy of ${node.title}`);
+    const one = await this.tryCopies(run, list, [{ node, f: pick[1] }], hits, known);
+    if (!one?.fixes) return [];
+    const out = [this.copyChange(run, list, one, why)];
+    const more = one.broken.length ? await this.withPartners(run, list, one, hits, known, report) : null;
+    if (more) out.push(this.copyChange(run, list, more, why));
+    return out;
+  }
+
+  /** The file `list` ships for the mod at `rel`, when both packs ship that mod and it isn't the file here: { node, f } or null. */
+  shippedCopy(run, list, rel) {
+    const node = run.virtual.get(rel);
+    const entry = node ? run.entries[node.origin] || node.entry : null;
+    const key = entry ? entryKey(entry) : null;
+    if (!key || run.lists.filter((l) => l.files.some((f) => projectKey(f) === key)).length < 2) return null;
+    const f = list.files.find((x) => projectKey(x) === key);
+    return f && sha(f.sha1) !== sha(entry.sha1) && f.urls?.length ? { node, f } : null;
+  }
+
+  /**
+   * `first` (one pack copy that breaks other mods) together with the same pack's copies of the mods it breaks, one at a time,
+   * at most MAX_PARTNERS of them so it doesn't cascade through the whole pack. Returned only when it breaks less than `first`.
+   */
+  async withPartners(run, list, first, hits, known, report) {
+    let res = first;
+    const tried = new Set(first.fetched.map((x) => x.node.rel));
+    while (res.fetched.length - 1 < MAX_PARTNERS && res.broken.length) {
+      const rel = res.broken.flatMap((b) => b.rels).find((r) => !tried.has(r) && this.shippedCopy(run, list, r));
+      if (!rel) break;
+      tried.add(rel);
+      const partner = this.shippedCopy(run, list, rel);
+      report(null, `Trying ${list.name}’s ${first.fetched[0].node.title} with its ${partner.node.title}`);
+      const why = res.broken.filter((b) => b.rels.includes(rel)).map((b) => b.text);
+      const next = await this.tryCopies(run, list, [...res.fetched.map(({ node, f, why: w }) => ({ node, f, why: w })), { ...partner, why }], hits, known);
+      if (next) res = next;
     }
-    const mods = jar && modsFor(jar, run.env);
-    if (!mods?.length) return null;
-    const newRel = `mods/${path.basename(c.filename)}`;
-    const files = run.files().filter((f) => f.rel !== node.rel);
-    if (files.some((f) => f.rel === newRel)) return null;
-    files.push({ rel: newRel, file, jar, ...size });
-    const before = new Set(checkMods(run.files(), run.env).map(problemKey));
+    return res.fetched.length > 1 && res.fixes && res.breaks.length < first.breaks.length ? res : null;
+  }
+
+  /**
+   * The folder with `list`'s copies of the mods in `picks` ([{ node, f, why? }]) in place of theirs: { fetched, fixes: how
+   * many of `hits` it fixes, breaks: [text], broken: [{ text, rels }] what it newly breaks and which mods (as they are now)
+   * that is about }. null when a copy can't be fetched or used.
+   */
+  async tryCopies(run, list, picks, hits, known) {
+    const now = run.files();
+    const gone = new Set(picks.map((p) => p.node.rel));
+    const files = now.filter((f) => !gone.has(f.rel));
+    const fetched = [];
+    for (const p of picks) {
+      const c = this.packCandidate(p.f, list);
+      let file; let jar; let size;
+      try { file = await this.fetch(c); jar = readJar(file); size = await stamp(file); } catch (e) {
+        if (e instanceof CancelledError || e?.name === 'CancelledError') throw e;
+        run.warnings.add(`Couldn't download ${c.filename}: ${describeError(e)}`);
+        return null;
+      }
+      const mods = jar && modsFor(jar, run.env);
+      if (!mods?.length) return null;
+      const newRel = `mods/${path.basename(c.filename)}`;
+      if (files.some((f) => f.rel === newRel)) return null;
+      files.push({ rel: newRel, file, jar, ...size });
+      fetched.push({ ...p, c, file, jar, size, newRel, version: mods[0].version || '' });
+    }
+    const before = new Set(checkMods(now, run.env).map(problemKey));
     const added = checkMods(files, run.env).filter((p) => !before.has(problemKey(p)));
     const world = await this.worldOf(run, files);
-    const renamed = new Map([...this.renamed(run), ...(node.origin ? [[node.origin, newRel]] : [])]);
+    const renamed = new Map([...this.renamed(run), ...fetched.filter((x) => x.node.origin).map((x) => [x.node.origin, x.newRel])]);
     const after = await this.broken(world, run.env, run.lists, run.original, renamed);
-    const back = (r) => (r === newRel ? node.rel : r);
+    const was = new Map(fetched.map((x) => [x.newRel, x.node.rel]));
+    const back = (r) => was.get(r) || r;
     const left = new Set(after.map((h) => pairKey({ from: back(h.from), to: back(h.to) })));
     const fixes = hits.filter((h) => !left.has(pairKey(h))).length;
-    if (!fixes) return null;
     const title = (r) => {
-      if (r === newRel) return { name: node.title, version: mods[0].version || '' };
+      const x = fetched.find((y) => y.newRel === r);
+      if (x) return { name: x.node.title, version: x.version };
       const n = run.virtual.get(r);
       return { name: n?.title || fileName(r), version: (n && modsFor(n.jar, run.env)?.[0]?.version) || '' };
     };
-    const breaks = [...added.map(problemText), ...after.filter((h) => !known.has(pairKey({ from: back(h.from), to: back(h.to) }))).map((h) => codeText(h, title))];
-    const change = this.prepare(run, node.rel, { c, jar, file, size, newRel }, node.title, why);
-    change.swap = { pack: pick[0].name, layer: pick[0].layer };
-    return { change, fixes, breaks };
+    const broken = [
+      ...added.map((p) => ({ text: problemText(p), rels: [p.by?.rel, p.have?.rel, ...(p.rels || [])].filter(Boolean).map(back) })),
+      ...after.filter((h) => !known.has(pairKey({ from: back(h.from), to: back(h.to) }))).map((h) => ({ text: codeText(h, title), rels: [back(h.from), back(h.to)] })),
+    ];
+    return { fetched, fixes, breaks: broken.map((b) => b.text), broken };
+  }
+
+  /** The change a tried set of pack copies makes: the first mod's, with the others in `also`. */
+  copyChange(run, list, res, why) {
+    const [main, ...partners] = res.fetched;
+    const change = this.prepare(run, main.node.rel, main, main.node.title, why);
+    Object.assign(change, { swap: { pack: list.name, layer: list.layer }, fixes: res.fixes, breaks: res.breaks });
+    if (partners.length) change.also = partners.map((x) => this.prepare(run, x.node.rel, x, x.node.title, x.why || []));
+    return change;
   }
 
   /**
@@ -709,7 +778,8 @@ class DepFix {
     const before = [...problems.map(problemText), ...now.risks.map((r) => r.text)];
     this.plans.set(instId, { token, run, choices, uses, before, signature: signatureOf(files) });
     const layerName = (rel) => { const l = layerOf(entries[rel]); return l === 'pack' ? inst.pack?.name : l === 'pack2' ? inst.pack2?.name : null; };
-    const shown = (c) => ({ title: c.title, add: !c.rel, from: c.from, to: c.to, via: c.c.via, beta: c.c.releaseType && c.c.releaseType !== 'release' ? c.c.releaseType : null, pack: c.rel ? layerName(c.rel) : null, file: fileName(c.newRel), why: c.why, swap: c.swap?.pack || null });
+    const shown = (c) => ({ title: c.title, add: !c.rel, from: c.from, to: c.to, via: c.c.via, beta: c.c.releaseType && c.c.releaseType !== 'release' ? c.c.releaseType : null, pack: c.rel ? layerName(c.rel) : null, file: fileName(c.newRel), why: c.why, swap: c.swap?.pack || null,
+      ...(c.swap ? { fixes: c.fixes, breaks: c.breaks, also: (c.also || []).map((a) => ({ title: a.title, from: a.from, to: a.to })) } : {}) });
     const kept = new Set(now.remembered.map((r) => r.key));
     return {
       token, name: inst.name, problems: problems.map(problemText), risks: now.risks.filter((r) => !r.accepted).map((r) => r.text), remembered: now.remembered, warnings: [...run.warnings], advice: discouraged(run.files(), env).map(problemText),
@@ -811,9 +881,11 @@ class DepFix {
     for (const id of use) {
       const picked = plan.uses.get(String(id));
       if (!picked) throw new Error(STALE);
-      const current = picked.prior ? picked.prior.node.rel : picked.rel;
-      if (turnOff.has(current) || changes.some((c) => c.newRel === picked.newRel)) continue;
-      changes = [...changes.filter((c) => c !== picked.prior), picked];
+      for (const part of [picked, ...(picked.also || [])]) { // a pack's copy can bring that pack's copies of other mods along
+        const current = part.prior ? part.prior.node.rel : part.rel;
+        if (turnOff.has(current) || changes.some((c) => c.newRel === part.newRel)) continue;
+        changes = [...changes.filter((c) => c !== part.prior), part];
+      }
     }
     if (!changes.length && !run.manual.length && !turnOff.size) throw new Error('Nothing was picked, so nothing was changed.');
     const gameDir = this.instances.gameDir(instId);
