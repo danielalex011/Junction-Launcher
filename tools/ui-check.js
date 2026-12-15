@@ -10,20 +10,40 @@ const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { sweepOld, removeFolder, stopChild } = require('./tmpclean');
 
 const root = path.join(__dirname, '..');
 const arg = process.argv[2];
 if (!arg) { console.error('Usage: node tools/ui-check.js <data folder> | --demo'); process.exit(2); }
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'junction-uicheck-'));
+// Its temp folder is deleted however the run ends (OK, failed, crashed, Ctrl+C). Folders left by a run that was killed
+// outright are removed by a later run once they are a day old; only junction-uicheck-* folders are ever touched.
+const PREFIX = 'junction-uicheck-';
+sweepOld(os.tmpdir(), PREFIX);
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), PREFIX));
 const data = path.join(tmp, 'data');
-if (arg === '--demo') execFileSync(process.execPath, [path.join(__dirname, 'seed-demo.js'), data], { stdio: 'ignore' });
-else fs.cpSync(arg, data, { recursive: true, filter: (s) => !/[\/](runtimes|cache|libraries|assets|versions)$/.test(s) && !/[\/]instances[\/][^\/]+[\/](saves|.minecraft)$/.test(s) });
+let child = null;
+let finishing = null;
+function finish(code) {
+  if (!finishing) {
+    finishing = (async () => {
+      await stopChild(child);
+      if (!removeFolder(tmp)) console.error(`(could not delete ${tmp}; a later run removes it once it is a day old)`);
+      process.exit(code);
+    })();
+  }
+  return finishing;
+}
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) process.on(sig, () => { console.error(`\nStopped (${sig}).`); finish(130); });
 const startedAt = Date.now();
 const port = 9300 + Math.floor(Math.random() * 500);
-const electron = require('electron');
-const child = spawn(electron, [root, `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(tmp, 'ud')}`], {
-  env: { ...process.env, JUNCTION_DATA: data }, stdio: 'ignore',
-});
+function start() {
+  if (arg === '--demo') execFileSync(process.execPath, [path.join(__dirname, 'seed-demo.js'), data], { stdio: 'ignore' });
+  else fs.cpSync(arg, data, { recursive: true, filter: (s) => !/[\/](runtimes|cache|libraries|assets|versions)$/.test(s) && !/[\/]instances[\/][^\/]+[\/](saves|.minecraft)$/.test(s) });
+  const electron = require('electron');
+  child = spawn(electron, [root, `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(tmp, 'ud')}`], {
+    env: { ...process.env, JUNCTION_DATA: data }, stdio: 'ignore',
+  });
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function connect() {
@@ -41,6 +61,7 @@ async function connect() {
 (async () => {
   const failures = [];
   const errors = [];
+  start();
   const ws = await connect();
   await new Promise((r) => ws.addEventListener('open', r));
   let id = 0;
@@ -101,7 +122,7 @@ async function connect() {
   if (still !== 20 || !/At least 1/.test(bad)) failures.push(`Auto-save: a wrong value was not refused (setting ${still}, error "${bad}").`);
   console.log(`auto-save: typed 20 -> ${saved} (${note}); typed 0 -> still ${still} (${bad})`);
   ws.close();
-  child.kill();
+  await stopChild(child); // also lets the window-error log finish writing
   for (const e of errors) failures.push(`Window error: ${e}`);
   const log = path.join(data, 'logs', 'window-errors.log');
   if (fs.existsSync(log)) {
@@ -110,8 +131,7 @@ async function connect() {
     if (fresh.length) console.log(`\nWindow error log:\n${fresh.join('\n')}`);
     for (const l of fresh) failures.push(`Logged: ${l.slice(0, 220)}`);
   }
-  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* still closing */ }
-  if (failures.length) { console.error(`\nFAILED:\n- ${failures.join('\n- ')}`); process.exit(1); }
+  if (failures.length) { console.error(`\nFAILED:\n- ${failures.join('\n- ')}`); return finish(1); }
   console.log('\nOK: the account menus open from every page, no window errors.');
-  process.exit(0);
-})().catch((e) => { console.error(e); try { child.kill(); } catch { /* ignore */ } process.exit(1); });
+  return finish(0);
+})().catch((e) => { console.error(e); return finish(1); });
