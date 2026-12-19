@@ -8,6 +8,7 @@ const fsp = fs.promises;
 const path = require('path');
 const { exists, readJson, writeJson, ensureDir, slugify, shortId, copyDir, hashFile, safeJoin, imageTypeOfFile } = require('./util');
 const { readModMetadata, isClientOnly } = require('./content/metadata');
+const { cleanStyle, randomStyle, renderIcon, ART_VERSION } = require('./iconart');
 
 // datapacks/ is only used by modpacks that ship global data packs (loaded by a mod); new instances don't get the folder.
 const TYPE_DIR = { mod: 'mods', resourcepack: 'resourcepacks', shader: 'shaderpacks', datapack: 'datapacks' };
@@ -40,10 +41,12 @@ function layerOf(entry) {
 /** 'client', 'server', 'both' or null, from Modrinth's client_side/server_side or the jar's environment. */
 function sideOf(entry) {
   const s = entry?.sides;
+  // Modrinth says required / optional / unsupported, or 'unknown' when the author never filled it in.
+  const runs = (v) => v === 'required' || v === 'optional';
   if (s && (s.client || s.server)) {
-    if (s.server === 'unsupported') return 'client';
-    if (s.client === 'unsupported') return 'server';
-    return 'both';
+    if (s.server === 'unsupported' && s.client !== 'unsupported') return 'client';
+    if (s.client === 'unsupported' && s.server !== 'unsupported') return 'server';
+    if (runs(s.client) && runs(s.server)) return 'both';
   }
   const env = entry?.meta?.environment;
   if (env === 'client' || env === 'server') return env;
@@ -98,7 +101,11 @@ class Instances {
     return run;
   }
 
-  async createNow({ name, mcVersion, loader = { type: 'vanilla' }, icon = null, pack = null }) {
+  /**
+   * autoIcon: an instance that would start without a picture gets a symbol on a colour (iconStyle, else a random one), saved as
+   * icon.png like the icon editor does. Off for imports and copies, which bring their own picture (or none).
+   */
+  async createNow({ name, mcVersion, loader = { type: 'vanilla' }, icon = null, pack = null, iconStyle = null, autoIcon = false }) {
     if (!mcVersion) throw new Error('Pick a Minecraft version');
     name = await this.uniqueName(String(name || '').trim() || `${loader.type === 'vanilla' ? 'Vanilla' : loader.type} ${mcVersion}`);
     let id = slugify(name);
@@ -112,12 +119,18 @@ class Instances {
     for (const d of ['mods', 'resourcepacks', 'shaderpacks']) await ensureDir(path.join(this.gameDir(id), d));
     await writeJson(path.join(this.instDir(id), 'instance.json'), inst);
     await writeJson(path.join(this.instDir(id), 'content.json'), { files: {} });
+    if (!icon && autoIcon) {
+      const style = cleanStyle(iconStyle) || randomStyle();
+      await fs.promises.writeFile(path.join(this.instDir(id), 'icon.png'), renderIcon(style, 256));
+      Object.assign(inst, { icon: 'local:icon.png', iconStyle: style, iconArtVersion: ART_VERSION, iconVersion: Date.now() });
+      await writeJson(path.join(this.instDir(id), 'instance.json'), inst);
+    }
     return inst;
   }
 
   async update(id, patch) {
     const inst = await this.get(id);
-    const allowed = ['name', 'mcVersion', 'loader', 'icon', 'pack', 'lastPlayed', 'playtimeMs', 'memoryMax', 'memoryMin', 'memoryMode', 'memoryWarnOff', 'jvmArgs', 'javaPath', 'resolution', 'joinServer', 'notes', 'importedFrom', 'originalIcon', 'iconVersion', 'unlinkedPack', 'template', 'pack2', 'unlinkedPack2', 'copyChoices', 'memSessions'];
+    const allowed = ['name', 'mcVersion', 'loader', 'icon', 'pack', 'lastPlayed', 'playtimeMs', 'memoryMax', 'memoryMin', 'memoryMode', 'memoryWarnOff', 'jvmArgs', 'javaPath', 'resolution', 'joinServer', 'notes', 'importedFrom', 'originalIcon', 'iconVersion', 'iconStyle', 'iconArtVersion', 'unlinkedPack', 'template', 'pack2', 'unlinkedPack2', 'copyChoices', 'memSessions'];
     for (const k of allowed) if (k in patch) inst[k] = patch[k];
     await writeJson(path.join(this.instDir(id), 'instance.json'), inst);
     return inst;
@@ -141,11 +154,11 @@ class Instances {
     if (!type) throw new Error('Pick a PNG, JPG, WebP or GIF image.');
     const ext = type.ext;
     const st = await fsp.stat(src);
-    if (st.size > 10 * 1024 * 1024) throw new Error('That image is over 10 MB. Pick a smaller one.');
+    if (st.size > 5 * 1024 * 1024) throw new Error('That picture is over 5 MB. Pick a smaller one, or save it smaller in an image editor first.');
     const inst = await this.get(id);
     for (const e of ICON_EXT) await fsp.rm(path.join(this.instDir(id), `icon${e}`), { force: true });
     await fsp.copyFile(src, path.join(this.instDir(id), `icon${ext}`));
-    const patch = { icon: `local:icon${ext}`, iconVersion: Date.now() };
+    const patch = { icon: `local:icon${ext}`, iconVersion: Date.now(), iconStyle: null };
     if (inst.icon && /^https:\/\//.test(inst.icon) && !inst.originalIcon) patch.originalIcon = inst.icon;
     return this.update(id, patch);
   }
@@ -153,7 +166,7 @@ class Instances {
   async clearIcon(id) {
     const inst = await this.get(id);
     for (const e of ICON_EXT) await fsp.rm(path.join(this.instDir(id), `icon${e}`), { force: true });
-    return this.update(id, { icon: inst.originalIcon || null, iconVersion: Date.now() });
+    return this.update(id, { icon: inst.originalIcon || null, iconVersion: Date.now(), iconStyle: null });
   }
 
   async remove(id) {
@@ -276,6 +289,9 @@ class Instances {
         side: sideOf(entry),
         clientOnly: type === 'mod' && isClientOnly({ environment: entry.meta?.environment, sides: entry.sides }),
       });
+      const o = out[out.length - 1];
+      // The "Group by: Environment" bucket. Same answer as the Client badge: client-only wins, the rest follows sideOf.
+      if (type === 'mod') o.env = o.clientOnly ? 'client' : (o.side === 'server' || o.side === 'both' ? o.side : null);
     }
     // Flag duplicate mod ids (e.g. the same mod from both Modrinth and CurseForge).
     if (type === 'mod') {

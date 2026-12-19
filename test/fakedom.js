@@ -76,6 +76,7 @@ function openPage(files, { call, globals = {} }) {
   const document = new FakeElement('document');
   document.createElement = (tag) => new FakeElement(tag);
   document.createTextNode = (t) => new FakeText(t);
+  document.createElementNS = (_ns, tag) => new FakeElement(tag);
   for (const id of ['modal-root', 'toasts', 'view']) { const d = new FakeElement('div'); d.setAttribute('id', id); document.append(d); }
   document.body = document;
   let busy = 0;

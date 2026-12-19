@@ -27,7 +27,38 @@ function fmtEta(sec) {
 const liveTasks = () => [...state.tasks.values()];
 const runningTasks = () => liveTasks().filter((t) => t.status === 'running' || t.status === 'paused');
 const queuedTasks = () => liveTasks().filter((t) => t.status === 'queued');
-const taskIcon = (t, size = 18) => h('div', { class: `act-ico ${t.kind || ''}` }, icon(TASK_ICONS[t.icon] || 'download', size));
+// The instance a job belongs to shows its own picture, with the job's icon as a corner badge.
+const actInstIcons = new Map(); // instance id -> { name, icon, iconSrc }, or null when there is no such instance (any more)
+const actIconWaiting = []; // rows drawn before their instance's picture was known
+let actInstIconsAt = 0;
+function actFillTaskIcon(el, t, size) {
+  const inst = t.instanceId ? actInstIcons.get(t.instanceId) : null;
+  const kind = icon(TASK_ICONS[t.icon] || 'download', inst ? 12 : size);
+  if (!inst) { el.className = `act-ico ${t.kind || ''}`; el.replaceChildren(kind); return; }
+  el.className = `act-ico inst ${t.kind || ''}`;
+  el.replaceChildren(avatar(inst), h('span', { class: 'act-badge' }, kind));
+}
+function actRefreshInstIcons() {
+  if (Date.now() - actInstIconsAt < 3000) return;
+  actInstIconsAt = Date.now();
+  call('inst:list').then((list) => {
+    const asked = new Set(actIconWaiting.map((w) => w.t.instanceId));
+    for (const id of asked) actInstIcons.set(id, null);
+    for (const i of list || []) actInstIcons.set(i.id, { name: i.name, icon: i.icon, iconSrc: i.iconSrc });
+    for (const w of actIconWaiting.splice(0)) actFillTaskIcon(w.el, w.t, w.size);
+  }).catch(() => {});
+}
+function taskIcon(t, size = 18) {
+  const el = h('div', { class: `act-ico ${t.kind || ''}` });
+  actFillTaskIcon(el, t, size);
+  if (t.instanceId && !actInstIcons.has(t.instanceId)) { actIconWaiting.push({ el, t, size }); actRefreshInstIcons(); }
+  return el;
+}
+on('inst:iconChanged', (p) => {
+  const had = actInstIcons.get(p?.id);
+  if (had) actInstIcons.set(p.id, { ...had, icon: p.icon, iconSrc: p.iconSrc });
+  renderHistory();
+});
 
 function initActivity() {
   const btn = $('#activity-btn');

@@ -4,6 +4,34 @@
 // ----- content tab
 let contentKeyHandler = null;
 
+/**
+ * "Group by" on the Mods / Resource packs / Shaders list. Each grouping: its groups in order ([id, label, hint]) and
+ * which group a listed file falls in. The choice and the folded headers live in settings (contentGroupBy, contentGroupsCollapsed).
+ */
+const CONTENT_GROUPINGS = {
+  environment: {
+    label: 'Environment',
+    groups: [
+      ['client', 'Client-side only', 'Not needed on a server'],
+      ['server', 'Server-side only', 'Not needed on your computer'],
+      ['both', 'Client and server', null],
+      ['unknown', 'Unknown environment', 'Neither Modrinth nor the file says'],
+    ],
+    of: (it) => it.env || 'unknown',
+  },
+  source: {
+    label: 'Source',
+    groups: [
+      ['modrinth', 'Modrinth', null],
+      ['curseforge', 'CurseForge', null],
+      ['local', 'Local file', 'Not linked to Modrinth or CurseForge'],
+    ],
+    of: (it) => (it.source === 'modrinth' || it.source === 'curseforge' ? it.source : 'local'),
+  },
+};
+/** The groupings a tab offers: environment only means something for mods. */
+const contentGroupModes = (type) => (type === 'mod' ? ['none', 'environment', 'source'] : ['none', 'source']);
+
 function typeNoun(type, n) {
   const one = { mod: 'mod', resourcepack: 'resource pack', shader: 'shader', datapack: 'data pack' }[type] || 'file';
   return n === 1 ? one : `${one}s`;
@@ -98,6 +126,47 @@ async function renderContentTab(inst, type, root, token) {
     ['off', 'Turned off', (i) => !i.enabled],
   ];
   const originPred = () => (ORIGINS.find((o) => o[0] === origin) || ORIGINS[0])[2];
+  // Group by: one choice for every instance (settings), folded headers too. Inside a linked pack it groups each layer.
+  const groupMode = () => { const g = state.settings?.contentGroupBy; return contentGroupModes(type).includes(g) ? g : 'none'; };
+  const folded = new Set(state.settings?.contentGroupsCollapsed || []);
+  let groupBoxes = []; // [{ box, files }] the group headers' checkboxes
+  const saveGroupSettings = (patch) => {
+    state.settings = Object.assign(state.settings || {}, patch);
+    call('settings:set', patch).catch((e) => toast(e.message, 'error'));
+  };
+  const foldKey = (layer, id) => (linked ? `${groupMode()}:${layer}:${id}` : `${groupMode()}:${id}`);
+  const isFolded = (it) => groupMode() !== 'none' && folded.has(foldKey(layerOf(it), CONTENT_GROUPINGS[groupMode()].of(it)));
+  /** The non-empty groups of one layer's files, in their fixed order. */
+  const groupsOf = (list, layer) => {
+    const g = CONTENT_GROUPINGS[groupMode()];
+    const by = new Map(g.groups.map(([id]) => [id, []]));
+    for (const it of list) by.get(g.of(it)).push(it);
+    return g.groups.filter(([id]) => by.get(id).length).map(([id, label, hint]) => ({ id, label, hint, items: by.get(id), key: foldKey(layer, id), folded: folded.has(foldKey(layer, id)) }));
+  };
+  const groupHead = (grp) => {
+    const files = grp.items.filter((i) => !isLocked(i)).map((i) => i.file);
+    const box = files.length ? h('input', {
+      type: 'checkbox', title: `Select all ${files.length} in ${grp.label}`,
+      onclick: (e) => { const on = e.currentTarget.checked; for (const f of files) { if (on) selected.add(f); else selected.delete(f); } anchor = null; syncSelection(); },
+    }) : null;
+    if (box) groupBoxes.push({ box, files });
+    const toggle = () => {
+      if (folded.has(grp.key)) folded.delete(grp.key); else folded.add(grp.key);
+      saveGroupSettings({ contentGroupsCollapsed: [...folded] });
+      renderList();
+    };
+    return h('div', { class: `item cgroup${grp.folded ? ' folded' : ''}` },
+      h('span', { class: 'cg-box' }, box),
+      h('button', { class: 'cg-toggle', type: 'button', 'aria-expanded': String(!grp.folded), title: grp.folded ? 'Show this group' : 'Fold this group', onclick: toggle },
+        icon('chevronDown', 14),
+        groupMode() === 'environment' ? h('span', { class: `cg-dot env-${grp.id}` }) : null,
+        h('span', { class: 'cg-label' }, grp.label),
+        h('span', { class: 'count' }, String(grp.items.length)),
+        grp.hint ? h('span', { class: 'cg-hint ellipsis' }, grp.hint) : null));
+  };
+  /** One layer's rows: plain, or under group headers (a folded group keeps only its header). */
+  const groupedRows = (list, layer, rowFn) => (groupMode() === 'none' ? list.map(rowFn)
+    : groupsOf(list, layer).flatMap((grp) => [groupHead(grp), ...(grp.folded ? [] : grp.items.map(rowFn))]));
 
   const noun = (n) => typeNoun(type, n);
   const refresh = () => renderContentTab(inst, type, root, renderToken);
@@ -113,8 +182,11 @@ async function renderContentTab(inst, type, root, token) {
   const shownItems = () => {
     const pred = linked ? originPred() : () => true;
     const list = items.filter((i) => pred(i) && (!filter || `${i.title} ${i.fileName} ${i.modId || ''} ${authors[i.file] || ''}`.toLowerCase().includes(filter)));
-    // Your additions on top, then the second pack, the main pack underneath.
-    return linked ? ['mine', 'pack2', 'pack'].flatMap((l) => list.filter((i) => layerOf(i) === l)) : list;
+    // Your additions on top, then the second pack, the main pack underneath; inside each, the groups in order (the order rows are drawn in, for Shift+click).
+    const mode = groupMode();
+    const rank = mode === 'none' ? null : new Map(CONTENT_GROUPINGS[mode].groups.map(([id], n) => [id, n]));
+    const inGroups = (l) => (rank ? l.slice().sort((a, b) => rank.get(CONTENT_GROUPINGS[mode].of(a)) - rank.get(CONTENT_GROUPINGS[mode].of(b))) : l);
+    return linked ? ['mine', 'pack2', 'pack'].flatMap((l) => inGroups(list.filter((i) => layerOf(i) === l))) : inGroups(list);
   };
   const selectedItems = () => items.filter((i) => selected.has(i.file));
 
@@ -127,7 +199,7 @@ async function renderContentTab(inst, type, root, token) {
     bar.replaceChildren(
       h('div', { class: 'sel-info' },
         h('div', { class: 'stack' }, sel.slice(0, 4).map((i) => avatar({ icon: i.icon, title: i.title }, 'xs')), sel.length > 4 ? h('div', { class: 'avatar xs more' }, `+${sel.length - 4}`) : null),
-        h('div', { class: 'sel-label' }, `${sel.length} selected`, hidden ? h('small', null, ` (${hidden} hidden by filter)`) : null),
+        h('div', { class: 'sel-label' }, `${sel.length} selected`, hidden ? h('small', null, ` (${hidden} not shown)`) : null),
         h('button', { class: 'btn ghost icon', type: 'button', title: 'Clear selection (Esc)', onclick: () => clearSelection() }, icon('x'))),
       h('div', { class: 'sel-actions' },
         abtn('Update selected', 'arrowUp', updateSelected, 'primary'),
@@ -150,6 +222,11 @@ async function renderContentTab(inst, type, root, token) {
       const n = shownFiles.filter((f) => selected.has(f)).length;
       headBox.checked = shownFiles.length > 0 && n === shownFiles.length;
       headBox.indeterminate = n > 0 && n < shownFiles.length;
+    }
+    for (const { box, files } of groupBoxes) {
+      const n = files.filter((f) => selected.has(f)).length;
+      box.checked = n === files.length;
+      box.indeterminate = n > 0 && n < files.length;
     }
     listBox.classList.toggle('has-selection', selected.size > 0);
     renderBar();
@@ -259,9 +336,10 @@ async function renderContentTab(inst, type, root, token) {
     const have = new Set(items.map((i) => i.file));
     for (const f of [...selected]) if (!have.has(f)) selected.delete(f);
     const shown = shownItems();
-    shownFiles = shown.filter((i) => !isLocked(i)).map((i) => i.file); // pack files are left out of multi-select
+    shownFiles = shown.filter((i) => !isLocked(i) && !isFolded(i)).map((i) => i.file); // pack files and folded groups are left out of multi-select
     rowEls = new Map();
     headBox = null;
+    groupBoxes = [];
     countLabel.textContent = `${items.length} ${type === 'mod' ? 'mods' : 'files'}${items.filter((i) => !i.enabled).length ? ` · ${items.filter((i) => !i.enabled).length} disabled` : ''}`;
     if (linked) {
       chips.replaceChildren(...ORIGINS.map(([key, label, pred]) => {
@@ -292,6 +370,7 @@ async function renderContentTab(inst, type, root, token) {
       return;
     }
     headBox = h('input', { type: 'checkbox', title: linked ? 'Select everything shown that you added' : 'Select everything shown', onclick: (e) => toggleShown(e.currentTarget.checked) });
+    if (!shownFiles.length) headBox.disabled = true; // everything shown is locked or folded away
     if (linked) { listBox.replaceChildren(h('div', { class: 'list content-list pack-list' }, packHead(), packRows(shown))); syncSelection(); return; }
     const head = h('div', { class: 'item content-head' },
       headBox,
@@ -301,7 +380,7 @@ async function renderContentTab(inst, type, root, token) {
       h('div', null, 'Source'),
       h('div', { class: 'c-switch' }, 'Enabled'),
       h('div'));
-    const rows = shown.map((it) => {
+    const rowFor = (it) => {
       const up = updates.get(it.file);
       const box = h('input', {
         type: 'checkbox', class: 'sel', title: 'Select (Shift+click for a range)',
@@ -344,8 +423,8 @@ async function renderContentTab(inst, type, root, token) {
           ]) }, icon('more'))));
       rowEls.set(it.file, { row, box });
       return row;
-    });
-    listBox.replaceChildren(h('div', { class: 'list content-list' }, head, rows));
+    };
+    listBox.replaceChildren(h('div', { class: 'list content-list' }, head, groupedRows(shown, 'mine', rowFor)));
     syncSelection();
   };
 
@@ -380,15 +459,15 @@ async function renderContentTab(inst, type, root, token) {
     const pack = shown.filter((i) => layerOf(i) === 'pack');
     const groupRow = (label, n, sub, extra = null) => h('div', { class: 'item group-row' }, h('div', { class: 'g-label' }, label, h('span', { class: 'count' }, String(n)), sub ? h('span', { class: 'faint', style: { fontWeight: 400 } }, sub) : null, extra));
     if (origin === 'all' && mine.length) out.push(groupRow('Added by you', mine.length, 'These keep all the normal controls.'));
-    for (const it of mine) out.push(packRow(it));
+    out.push(...groupedRows(mine, 'mine', packRow));
     // The second pack's layer; "Add missing files" is its own step with a review (only from the mods list: the count covers every type).
     const addBtn = type === 'mod' && pack2Missing
       ? h('button', { class: 'btn sm', type: 'button', style: { marginLeft: 'auto' }, title: `${missingText(pack2Missing)} of ${pack2Name} aren't in this instance yet. Shows what would be added first.`, onclick: () => addMissingDialog(inst, refresh) }, icon('download', 14), `Add missing files (${pack2Missing.files || pack2Missing.configs})`)
       : null;
     if (origin === 'all' && pack2Name && (pack2.length || addBtn)) out.push(groupRow(`From ${pack2Name}`, pack2.length, 'Second pack, locked. A mod both packs ship is listed with the pack whose newer copy is used.', addBtn));
-    for (const it of pack2) out.push(packRow(it));
+    out.push(...groupedRows(pack2, 'pack2', packRow));
     if (origin === 'all' && pack.length) out.push(groupRow(`From ${packName}`, pack.length, 'Locked: they change with pack updates. You can still turn them off.'));
-    for (const it of pack) out.push(packRow(it));
+    out.push(...groupedRows(pack, 'pack', packRow));
     return out;
   };
   const packRow = (it) => {
@@ -471,6 +550,8 @@ async function renderContentTab(inst, type, root, token) {
   }).catch(() => {});
   const toolbar = h('div', { class: 'toolbar' },
     h('div', { class: 'search', style: { maxWidth: '320px' } }, icon('search'), h('input', { type: 'search', placeholder: 'Filter…', oninput: (e) => { filter = e.target.value.toLowerCase(); renderList(); } })),
+    h('label', { class: 'group-by', title: 'Sort the list into groups' }, 'Group by',
+      select(contentGroupModes(type).map((m) => ({ value: m, label: m === 'none' ? 'No grouping' : CONTENT_GROUPINGS[m].label })), groupMode(), (v) => { saveGroupSettings({ contentGroupBy: v }); renderList(); }, { class: 'group-by-select' })),
     countLabel,
     h('div', { class: 'grow' }),
     undoSlot,

@@ -194,7 +194,7 @@ class Modpacks {
       await this.prepareUpdate(instanceId);
       return this.instances.update(instanceId, { mcVersion, loader, pack, ...(icon ? { icon } : {}) });
     }
-    const created = await this.instances.create({ name, mcVersion, loader, icon, pack });
+    const created = await this.instances.create({ name, mcVersion, loader, icon, pack, autoIcon: true }); // no pack picture: a random symbol
     // If the user cancels this install, the half-made instance goes away with it.
     const task = currentTask();
     if (task) {

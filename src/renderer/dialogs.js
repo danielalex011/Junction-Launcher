@@ -165,9 +165,28 @@ async function newInstanceDialog(preset = {}) {
   let templateName = '';
   let startMode = 'blank'; // 'blank' | 'template' | 'pack' (a modpack plus a template)
   let pickedPack = null;
-  const nameInput = h('input', { type: 'text', placeholder: 'Instance name', oninput: () => { nameTouched = true; } });
+  const nameInput = h('input', { type: 'text', placeholder: 'Instance name', oninput: () => { nameTouched = true; drawNewPic(); } });
+  // The new instance's picture: a random symbol (like the icon editor's Randomize), changed in the icon editor before it's made.
+  // A modpack start uses the pack's own picture, so the button hides there.
+  let iconChoice = null; // null until the symbols are loaded; then core picks a random one if it is still null
+  const picBtn = h('button', {
+    class: 'ni-pic', type: 'button', title: 'Change picture', 'aria-label': 'Change picture',
+    onclick: () => openIconEditor({ id: null, name: nameInput.value.trim(), icon: null, iconStyle: iconChoice?.kind === 'symbol' ? { symbol: iconChoice.symbol, color: iconChoice.color } : null, iconSrc: iconChoice?.dataUrl || null },
+      { draft: (c) => { iconChoice = c; drawNewPic(); }, choice: iconChoice }),
+  });
+  function drawNewPic() {
+    picBtn.hidden = startMode === 'pack';
+    if (iconChoice?.kind === 'symbol' && typeof iconEditorCatalog !== 'undefined' && iconEditorCatalog) picBtn.replaceChildren(iconSymbolTile(iconEditorCatalog, iconChoice.symbol, iconChoice.color, 40));
+    else if (iconChoice?.dataUrl) picBtn.replaceChildren(h('img', { src: iconChoice.dataUrl, alt: '' }));
+    else { const n = nameInput.value.trim() || '?'; picBtn.replaceChildren(h('span', { class: 'ni-letter', style: { background: hashColor(n) } }, n[0].toUpperCase())); }
+  }
+  if (typeof iconEditorLoadCatalog === 'function') iconEditorLoadCatalog().then((cat) => {
+    if (!iconChoice) iconChoice = { kind: 'symbol', symbol: cat.symbols[Math.floor(Math.random() * cat.symbols.length)].id, color: cat.colors[Math.floor(Math.random() * cat.colors.length)].id };
+    drawNewPic();
+  }).catch(() => {});
   // Pre-filled until the user types their own: "<pack> + <template>", the template's name, or "<loader> <version>". The "(2)" rule only applies when the name is already taken.
   const autoName = () => {
+    setTimeout(drawNewPic, 0); // after the name below is filled in (the letter picture uses it)
     if (nameTouched) return;
     if (startMode === 'pack') nameInput.value = pickedPack && templateId ? `${pickedPack.title} + ${templateName}` : '';
     else nameInput.value = templateId ? templateName : `${LOADER[loader]} ${mc}`;
@@ -358,7 +377,7 @@ async function newInstanceDialog(preset = {}) {
     body: [
       stepBox,
       h('div', { class: 'field' }, h('span', { class: 'small muted', style: { fontWeight: 600 } }, 'Start from'), startSeg, templateWrap),
-      h('label', { class: 'field' }, 'Name', nameInput),
+      h('div', { class: 'row ni-name' }, picBtn, h('label', { class: 'field' }, 'Name', nameInput)),
       (() => {
         gameFields.append(
           h('div', { class: 'field' }, h('span', { class: 'small muted', style: { fontWeight: 600 } }, 'Mod loader'), seg, loaderHint),
@@ -391,13 +410,13 @@ async function newInstanceDialog(preset = {}) {
             const plan = await call('template:plan', templateId, { mcVersion: mc, loader: loaderSpec });
             const name = nameInput.value.trim();
             setTimeout(() => templateReviewDialog(plan, async (chosen) => {
-              const made = await call('inst:create', { name, mcVersion: mc, loader: loaderSpec });
+              const made = await call('inst:create', { name, mcVersion: mc, loader: loaderSpec, iconChoice });
               go('instance', { id: made.id });
               templateInstall(made, plan, chosen, templateId);
             }, { verb: 'Create and install', empty: 'Create instance' }), 0);
             return;
           }
-          const inst = await call('inst:create', { name: nameInput.value.trim(), mcVersion: mc, loader: loaderSpec });
+          const inst = await call('inst:create', { name: nameInput.value.trim(), mcVersion: mc, loader: loaderSpec, iconChoice });
           toast(`Created ${inst.name}`, 'good');
           go('instance', { id: inst.id });
         },

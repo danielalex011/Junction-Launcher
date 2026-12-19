@@ -342,8 +342,9 @@ class ContentManager {
     const idx = await this.instances.readIndex(instId);
     const month = 30 * 24 * 3600e3;
     const mods = Object.entries(idx.files).filter(([rel, e]) => rel.startsWith('mods/') && !e.sides);
-    const linked = mods.filter(([, e]) => e.source === 'modrinth' && e.projectId);
-    const byHash = mods.filter(([, e]) => !(e.source === 'modrinth' && e.projectId) && e.sha1 && !(e.sidesChecked && Date.now() - e.sidesChecked < month));
+    const recent = (e) => e.sidesChecked && Date.now() - e.sidesChecked < month;
+    const linked = mods.filter(([, e]) => e.source === 'modrinth' && e.projectId && !recent(e));
+    const byHash = mods.filter(([, e]) => !(e.source === 'modrinth' && e.projectId) && e.sha1 && !recent(e));
     if (!linked.length && !byHash.length) return { updated: 0 };
     let versions = {};
     let hashLookupOk = false;
@@ -357,9 +358,9 @@ class ContentManager {
     if (ids.length) {
       try { byId = new Map((await this.sources.modrinth.projects(ids)).map((p) => [p.id, p])); } catch { return { updated: 0 }; }
     }
-    const hashRels = new Set(byHash.map(([r]) => r));
     const found = all.filter(([, e]) => sidesOf(byId.get(pid(e))));
-    const misses = hashLookupOk ? byHash.filter(([, e]) => !sidesOf(byId.get(pid(e)))) : [];
+    // Remembered for a month: a project that says nothing about sides, and a file Modrinth doesn't know.
+    const misses = [...linked, ...(hashLookupOk ? byHash : [])].filter(([, e]) => !sidesOf(byId.get(pid(e))));
     if (!found.length && !misses.length) return { updated: 0 };
     let updated = 0;
     await this.instances.withIndex(instId, (fresh) => {
@@ -369,7 +370,7 @@ class ContentManager {
         delete fresh.files[rel].sidesChecked;
         updated++;
       }
-      for (const [rel] of misses) if (fresh.files[rel] && hashRels.has(rel)) fresh.files[rel].sidesChecked = Date.now();
+      for (const [rel] of misses) if (fresh.files[rel] && !fresh.files[rel].sides) fresh.files[rel].sidesChecked = Date.now();
     });
     return { updated };
   }

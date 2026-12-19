@@ -33,7 +33,7 @@ async function renderInstance(params, token) {
   const content = h('div');
   const iconBtn = h('button', {
     class: 'avatar-edit', type: 'button', title: 'Change picture (or drop an image here)',
-    onclick: (e) => iconMenu(e.currentTarget, inst),
+    onclick: () => changeIcon(inst),
   }, avatar(inst, 'lg'), h('span', { class: 'avatar-edit-hint' }, 'Change'));
   const head = h('div', { class: 'inst-head' },
     iconBtn,
@@ -93,25 +93,9 @@ async function refreshRemovedBanner(inst) {
   } catch { /* the banner is a bonus; the list itself still works */ }
 }
 
-async function changeIcon(inst, filePath) {
-  try {
-    const r = filePath ? await call('inst:setIcon', inst.id, filePath) : await call('inst:pickIcon', inst.id);
-    if (!r) return;
-    toast('Picture updated', 'good');
-    if (state.view === 'instance' && state.params.id === inst.id) go('instance', state.params);
-    else if (state.view === 'library') go('library');
-  } catch (e) { toast(e.message, 'error'); }
-}
-
-function iconMenu(anchor, inst) {
-  const custom = typeof inst.icon === 'string' && inst.icon.startsWith('local:');
-  popupMenu(anchor, [
-    { label: 'Choose a picture…', icon: 'file', onClick: () => changeIcon(inst) },
-    ...(custom ? [{ label: inst.originalIcon ? 'Back to the modpack\'s picture' : 'Remove picture', icon: 'x', onClick: async () => {
-      await call('inst:clearIcon', inst.id);
-      go('instance', state.params);
-    } }] : []),
-  ]);
+/** Opens the icon editor (iconeditor.js); with a file path (an image dropped on the page) it starts on that picture. */
+function changeIcon(inst, filePath) {
+  return openIconEditor(inst, filePath ? { file: filePath } : {});
 }
 
 function instanceMenu(anchor, inst) {
@@ -330,6 +314,8 @@ async function renderInstSettings(inst, root) {
       locked ? h('p', null, `${inst.pack.name} sets the Minecraft version and the loader. Unlink the modpack below to change them.`) : null,
       h('div', { class: 'form-grid' },
         h('label', { class: 'field' }, 'Name', f.name),
+        h('div', { class: 'field' }, 'Picture', h('div', { class: 'row', style: { gap: '10px' } }, avatar(inst, 'sm'),
+          h('button', { class: 'btn', type: 'button', onclick: () => changeIcon(inst) }, icon('edit', 14), 'Change picture…'))),
         locked ? lockedField('Minecraft version', inst.mcVersion) : h('label', { class: 'field' }, 'Minecraft version', select(versions.map((v) => ({ value: v.id, label: v.type === 'release' ? v.id : `${v.id} (${v.type})` })), mc, (v) => { mc = v; loadLv(); })),
         locked ? lockedField('Loader', LOADER[inst.loader?.type] || inst.loader?.type || 'Vanilla') : h('label', { class: 'field' }, 'Loader', select(Object.entries(LOADER).map(([k, l]) => ({ value: k, label: l })), loader, (v) => { loader = v; loadLv(); })),
         locked ? lockedField('Loader version', inst.loader?.version || '—') : h('label', { class: 'field' }, 'Loader version', lvWrap))),

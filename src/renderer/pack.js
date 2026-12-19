@@ -67,7 +67,7 @@ function packHero(inst, token) {
   const undoSlot = h('span');
   const iconBtn = h('button', {
     class: 'avatar-edit', type: 'button', title: 'Change picture (or drop an image here)',
-    onclick: (e) => iconMenu(e.currentTarget, inst),
+    onclick: () => changeIcon(inst),
   }, avatar(inst, 'lg'), h('span', { class: 'avatar-edit-hint' }, 'Change'));
   const meta = h('div', { class: 'ph-meta' },
     h('span', null, icon('clock', 14), inst.lastPlayed ? `Played ${ago(inst.lastPlayed)}` : 'Never played'),

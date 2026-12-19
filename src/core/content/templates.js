@@ -117,6 +117,7 @@ class Templates {
       id: t.id, name: t.name, created: t.created, mcVersion: t.mcVersion, loader: t.loader, include: t.include,
       counts: { mod: count('mod'), resourcepack: count('resourcepack'), shader: count('shader') },
       skipped: t.skipped || [], hasFiles: Boolean(t.files?.length),
+      fromInstance: t.fromInstance || null, icon: typeof t.icon === 'string' && /^https:\/\//.test(t.icon) ? t.icon : null,
     };
   }
 
@@ -156,6 +157,7 @@ class Templates {
       name, mcVersion: inst.mcVersion, loader: inst.loader, content: contentByType, skipped,
       include: { configs: Boolean(include.configs), options: Boolean(include.options), resourcepacks: Boolean(include.resourcepacks), shaders: Boolean(include.shaders) },
       sourcePack: isLinkedPack(inst) ? inst.pack : null,
+      fromInstance: inst.id, icon: typeof inst.icon === 'string' && /^https:\/\//.test(inst.icon) ? inst.icon : null,
     }, async (filesDir, files) => {
       const game = this.instances.gameDir(instId);
       if (include.configs && (await exists(path.join(game, 'config')))) {
@@ -184,7 +186,7 @@ class Templates {
     return run;
   }
 
-  async writeNow({ name, mcVersion, loader, include = {}, content, skipped = [], sourcePack = null }, copy) {
+  async writeNow({ name, mcVersion, loader, include = {}, content, skipped = [], sourcePack = null, fromInstance = null, icon = null }, copy) {
     name = await this.uniqueName(name);
     let id = slugify(name);
     if (await exists(this.dirOf(id))) id = `${id}-${shortId(4)}`;
@@ -196,6 +198,8 @@ class Templates {
       if (copy) await copy(filesDir, files);
       const t = {
         id, name, created: Date.now(), mcVersion, loader: { type: loader?.type || 'vanilla' }, include, content, files, skipped,
+        // Where its picture comes from: the instance it was saved from (its picture as it is now), else that instance's pack picture.
+        ...(fromInstance ? { fromInstance: String(fromInstance) } : {}), ...(icon ? { icon } : {}),
         // The pack it was made from, so an instance that gets this template on top of another pack can later link it as a second pack.
         ...(sourcePack ? { sourcePack: { source: sourcePack.source, projectId: String(sourcePack.projectId), versionId: String(sourcePack.versionId), name: sourcePack.name, versionName: sourcePack.versionName || null } } : {}),
       };

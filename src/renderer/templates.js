@@ -67,9 +67,12 @@ function templatesSection() {
     h('p', null, 'Save an instance as a template from its ⋯ menu, or make one in New instance → Template, then start a new instance from it.'), listBox);
   const draw = async () => {
     let list;
-    try { list = await call('template:list'); } catch (e) { listBox.replaceChildren(h('div', { class: 'hint' }, e.message)); return; }
+    let insts = [];
+    try { [list, insts] = await Promise.all([call('template:list'), call('inst:list').catch(() => [])]); } catch (e) { listBox.replaceChildren(h('div', { class: 'hint' }, e.message)); return; }
+    const from = new Map((insts || []).map((i) => [i.id, i]));
     if (!list.length) { listBox.replaceChildren(h('div', { class: 'hint', style: { padding: '10px 12px' } }, 'No templates yet.')); return; }
-    listBox.replaceChildren(...list.map((t) => h('div', { class: 'item', style: { gridTemplateColumns: '1fr auto' } },
+    listBox.replaceChildren(...list.map((t) => h('div', { class: 'item', style: { gridTemplateColumns: '34px 1fr auto' } },
+      avatar({ name: t.name, iconSrc: from.get(t.fromInstance)?.iconSrc || t.icon || null }, 'sm'),
       h('div', { style: { minWidth: 0 } },
         h('div', { class: 'i-title ellipsis' }, t.name),
         h('div', { class: 'i-file ellipsis' }, `${tplCountText(t.counts)} · from ${LOADER[t.loader?.type] || 'Vanilla'} ${t.mcVersion}${t.hasFiles ? ' · with settings files' : ''}`)),

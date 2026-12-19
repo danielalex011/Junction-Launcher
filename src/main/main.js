@@ -10,6 +10,7 @@ const { marked } = require('marked');
 const { createContext } = require('../core/context');
 const { Accounts } = require('../core/auth/accounts');
 const { Instances, isLinkedPack } = require('../core/instances');
+const { InstanceIcons, packIconOf } = require('../core/instanceicons');
 const { createSources, searchAll, categoriesFor, compatibleLoaders } = require('../core/sources');
 const { News } = require('../core/news');
 const { DEFAULT_APPEARANCE, BG_FILE, windowBackground, normalizeAppearance } = require('../core/appearance');
@@ -67,7 +68,7 @@ if (DEV_DATA) {
 const APP_ICON = path.join(__dirname, '..', 'renderer', IDENTITY.icon);
 let win = null;
 const bgDir = () => path.join(ctx.root, 'appearance'); // the chosen background picture (copied here)
-let ctx; let accounts; let skins; let instances; let sources; let content; let templates; let modpacks; let home; let news; let packlink; let secondpack; let depfix; let errorLog; let memLog;
+let ctx; let accounts; let skins; let instances; let sources; let content; let templates; let modpacks; let home; let news; let packlink; let secondpack; let depfix; let errorLog; let memLog; let instIcons;
 const running = new Map();
 const lastHints = new Map(); // instance id -> plain-words reasons the last run failed (kept after the game closes, until the next launch)
 const blockedSessions = new Map();
@@ -203,6 +204,7 @@ function registerIpc() {
     state: running.get(i.id)?.state || null,
     linked: isLinkedPack(i),
     iconSrc: typeof i.icon === 'string' && i.icon.startsWith('local:') ? `junction-icon://${i.id}/?v=${i.iconVersion || 0}` : (i.icon || null),
+    packIcon: packIconOf(i),
   });
   handle('inst:list', async () => (await instances.list()).map(withState));
   handle('inst:get', async (id) => withState(await instances.get(id)));
@@ -213,7 +215,21 @@ function registerIpc() {
   });
   handle('inst:setIcon', async (id, filePath) => withState(await instances.setIconFromFile(id, filePath)));
   handle('inst:clearIcon', async (id) => withState(await instances.clearIcon(id)));
-  handle('inst:create', async (opts) => instances.create(opts));
+  // The icon editor: symbols + colours, your own picture (cropped in the editor, checked here), the letter, the pack's picture.
+  const iconChanged = (inst) => { const v = withState(inst); send('inst:iconChanged', { id: v.id, icon: v.icon, iconSrc: v.iconSrc, iconVersion: v.iconVersion }); return v; };
+  handle('icon:catalog', async () => instIcons.catalog());
+  handle('icon:recents', async () => instIcons.recents());
+  handle('icon:pickImage', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose a picture for this instance', properties: ['openFile'], filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }] });
+    return r.canceled || !r.filePaths[0] ? null : instIcons.readImage(r.filePaths[0]);
+  });
+  handle('icon:readImage', async (filePath) => instIcons.readImage(String(filePath)));
+  handle('icon:setSymbol', async (id, style) => iconChanged(await instIcons.setSymbol(id, style)));
+  handle('icon:setImage', async (id, dataUrl) => iconChanged(await instIcons.setImage(id, dataUrl)));
+  handle('icon:useRecent', async (id, file) => iconChanged(await instIcons.useRecentImage(id, file)));
+  handle('icon:setLetter', async (id) => iconChanged(await instIcons.setLetter(id)));
+  handle('icon:resetPack', async (id) => iconChanged(await instIcons.resetToPack(id)));
+  handle('inst:create', async (opts) => instIcons.create(opts)); // with the New instance window's picture (iconChoice), else a random symbol
   handle('inst:update', async (id, patch) => {
     const cur = await instances.get(id);
     if (isLinkedPack(cur) && ((patch.mcVersion && patch.mcVersion !== cur.mcVersion) || (patch.loader && JSON.stringify(patch.loader) !== JSON.stringify(cur.loader)))) {
@@ -1207,6 +1223,8 @@ app.whenReady().then(async () => {
   accounts = await new Accounts(ctx).load();
   skins = new Skins(ctx, accounts);
   instances = new Instances(ctx);
+  instIcons = new InstanceIcons(ctx, instances);
+  await instIcons.refreshArt().catch(() => 0); // symbol icons made with older drawings are drawn again (quick: once per drawing update)
   sources = createSources(ctx);
   content = new ContentManager(ctx, instances, sources);
   templates = new Templates(ctx, instances, content);
