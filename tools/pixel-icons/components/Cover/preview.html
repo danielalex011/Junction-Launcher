@@ -1,0 +1,30 @@
+<!-- @dsCard height=320 -->
+<style>
+html,body{margin:0;background:var(--surface)}
+.c{position:relative;width:960px;height:320px;overflow:hidden;background:var(--surface)}
+svg{position:absolute;left:0;top:0}
+.b1{fill:var(--grass)}.b2{fill:var(--diamond)}.b3{fill:var(--gold)}.b4{fill:var(--red)}.b5{fill:var(--wood-dark)}
+.px{fill:var(--outline)}
+.t{position:absolute;left:40px;bottom:36px;max-width:440px}
+.n{font-family:var(--font-mono, ui-monospace, Consolas, monospace);font-weight:800;font-size:96px;line-height:.95;color:var(--ink);letter-spacing:-2px}
+.g{margin-top:16px;font:400 14px/20px ui-monospace,Consolas,monospace;color:var(--ink-muted)}
+</style>
+<div class="c">
+<svg width="960" height="320" viewBox="0 0 960 320">
+<!-- blocks: grass 224x192, diamond 128x128, gold 96x96, red 64x160, wood-dark 160x64 (multiples of px=4/space-8=32)
+     arrangement: flush modular grid bleeding off the top and right edges, like stacked blocks
+     pattern: pixel checker at 32px pitch cut from blocks, because the system is a 16px pixel grid
+     steps: space-8 (32px) pitch, radius-none everywhere -->
+<rect class="b1" x="512" y="0" width="224" height="192"/>
+<rect class="b2" x="736" y="0" width="224" height="128"/>
+<rect class="b3" x="736" y="128" width="96" height="96"/>
+<rect class="b4" x="832" y="128" width="128" height="192"/>
+<rect class="b5" x="576" y="192" width="160" height="64"/>
+<g class="px">
+<rect x="544" y="32" width="32" height="32"/><rect x="608" y="96" width="32" height="32"/><rect x="672" y="32" width="32" height="32"/>
+<rect x="544" y="128" width="32" height="32"/><rect x="800" y="64" width="32" height="32"/><rect x="896" y="32" width="32" height="32"/>
+<rect x="768" y="160" width="32" height="32"/><rect x="896" y="224" width="32" height="32"/><rect x="640" y="192" width="32" height="32"/>
+</g>
+</svg>
+<div class="t"><div class="n">Pixel<br>Icons</div><div class="g">Thirty icons, one grid, one palette.</div></div>
+</div>

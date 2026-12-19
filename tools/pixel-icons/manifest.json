@@ -1,0 +1,356 @@
+{
+  "manifestVersion": 3,
+  "name": "Pixel Icons",
+  "namespace": "PixelIcons",
+  "files": [
+    "assets/Icons/README.md",
+    "tokens.css"
+  ],
+  "libraries": [],
+  "components": [],
+  "assetGroups": [
+    {
+      "name": "Icons",
+      "tile": "s",
+      "order": [
+        "grass-block.svg",
+        "stone-bricks.svg",
+        "log.svg",
+        "planks.svg",
+        "bomb.svg",
+        "diamond-ore.svg",
+        "diamond.svg",
+        "gold-ingot.svg",
+        "sword.svg",
+        "pickaxe.svg",
+        "axe.svg",
+        "shovel.svg",
+        "shield.svg",
+        "apple.svg",
+        "heart.svg",
+        "potion.svg",
+        "torch.svg",
+        "chest.svg",
+        "skull.svg",
+        "slime.svg",
+        "pig.svg",
+        "spider.svg",
+        "ghost.svg",
+        "mushroom.svg",
+        "tree.svg",
+        "fish.svg",
+        "fire.svg",
+        "key.svg",
+        "star.svg",
+        "house.svg"
+      ],
+      "files": [
+        {
+          "path": "assets/Icons/grass-block.svg",
+          "id": "b68ae683ab76824b657fe1ee964c8965"
+        },
+        {
+          "path": "assets/Icons/stone-bricks.svg",
+          "id": "f5f05d95d5905322eebdf71c748ff871"
+        },
+        {
+          "path": "assets/Icons/log.svg",
+          "id": "b0d4f02b85d63f1accdd56917cbee16d"
+        },
+        {
+          "path": "assets/Icons/planks.svg",
+          "id": "a9ea101b5062f7918b7f0421b1f4adfd"
+        },
+        {
+          "path": "assets/Icons/bomb.svg",
+          "id": "dcfa6e1e866c7b52f9fae13c01c29095"
+        },
+        {
+          "path": "assets/Icons/diamond-ore.svg",
+          "id": "605c9c03f816460aab929a75cb080b4e"
+        },
+        {
+          "path": "assets/Icons/diamond.svg",
+          "id": "6a7f685a03a594c4a2dd04e0fc506cc5"
+        },
+        {
+          "path": "assets/Icons/gold-ingot.svg",
+          "id": "c6f62dfddc869046b606b32c7775cb30"
+        },
+        {
+          "path": "assets/Icons/sword.svg",
+          "id": "3073639607f8cbfc9105426e6360e3ad"
+        },
+        {
+          "path": "assets/Icons/pickaxe.svg",
+          "id": "7dcdecb838ee08d1fe138338f2c3f66b"
+        },
+        {
+          "path": "assets/Icons/axe.svg",
+          "id": "f5a8067a3e310f00930512caba1d0aae"
+        },
+        {
+          "path": "assets/Icons/shovel.svg",
+          "id": "4132186e6c1d247334f1a19ccc839dc1"
+        },
+        {
+          "path": "assets/Icons/shield.svg",
+          "id": "1106fdab8a6cbb2a04c6e120b3797202"
+        },
+        {
+          "path": "assets/Icons/apple.svg",
+          "id": "96033d3d7fa4520bdbd2944abd3940af"
+        },
+        {
+          "path": "assets/Icons/heart.svg",
+          "id": "438a4dc2baddceb366640fb5ee0591cc"
+        },
+        {
+          "path": "assets/Icons/potion.svg",
+          "id": "18aee6853ce0c6197b1a363468ce370b"
+        },
+        {
+          "path": "assets/Icons/torch.svg",
+          "id": "550ed0d61994facc58b689f05487f0bf"
+        },
+        {
+          "path": "assets/Icons/chest.svg",
+          "id": "095f03d7719e2d46dd6c79ca1358cc90"
+        },
+        {
+          "path": "assets/Icons/skull.svg",
+          "id": "f691ed8d07959de5cb5c69968af33570"
+        },
+        {
+          "path": "assets/Icons/slime.svg",
+          "id": "addec3453a5d2996e335d43bb4892a6a"
+        },
+        {
+          "path": "assets/Icons/pig.svg",
+          "id": "7abcd3e554a2debd119b3f20131af36a"
+        },
+        {
+          "path": "assets/Icons/spider.svg",
+          "id": "cd17395270afc8ceee956aa8465b879e"
+        },
+        {
+          "path": "assets/Icons/ghost.svg",
+          "id": "6a3aafcf20c3e1bd09b10c1fec38d34f"
+        },
+        {
+          "path": "assets/Icons/mushroom.svg",
+          "id": "32f9f4962b0194d3be50fe7aa28be471"
+        },
+        {
+          "path": "assets/Icons/tree.svg",
+          "id": "0296a3284cc9c88f195ef0e31dcf1ec2"
+        },
+        {
+          "path": "assets/Icons/fish.svg",
+          "id": "70b6021d938bdae767d3bbb0092a56f0"
+        },
+        {
+          "path": "assets/Icons/fire.svg",
+          "id": "d823dbf56ac2c2b1a6abce26a6437377"
+        },
+        {
+          "path": "assets/Icons/key.svg",
+          "id": "92f37f24134838561cebff27258ff9f1"
+        },
+        {
+          "path": "assets/Icons/star.svg",
+          "id": "541be2603f7fefffe4b43c2213e30b91"
+        },
+        {
+          "path": "assets/Icons/house.svg",
+          "id": "7dbe8196b131f7a8434de98c617d5f67"
+        }
+      ]
+    }
+  ],
+  "storage": {
+    "files": {
+      "assets/Icons/apple.svg": {
+        "store": "blob",
+        "id": "96033d3d7fa4520bdbd2944abd3940af",
+        "bytes": 4238,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/axe.svg": {
+        "store": "blob",
+        "id": "f5a8067a3e310f00930512caba1d0aae",
+        "bytes": 3835,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/bomb.svg": {
+        "store": "blob",
+        "id": "dcfa6e1e866c7b52f9fae13c01c29095",
+        "bytes": 3581,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/chest.svg": {
+        "store": "blob",
+        "id": "095f03d7719e2d46dd6c79ca1358cc90",
+        "bytes": 3193,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/diamond-ore.svg": {
+        "store": "blob",
+        "id": "605c9c03f816460aab929a75cb080b4e",
+        "bytes": 7197,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/diamond.svg": {
+        "store": "blob",
+        "id": "6a7f685a03a594c4a2dd04e0fc506cc5",
+        "bytes": 3066,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/fire.svg": {
+        "store": "blob",
+        "id": "d823dbf56ac2c2b1a6abce26a6437377",
+        "bytes": 4740,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/fish.svg": {
+        "store": "blob",
+        "id": "70b6021d938bdae767d3bbb0092a56f0",
+        "bytes": 2511,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/ghost.svg": {
+        "store": "blob",
+        "id": "6a3aafcf20c3e1bd09b10c1fec38d34f",
+        "bytes": 3969,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/gold-ingot.svg": {
+        "store": "blob",
+        "id": "c6f62dfddc869046b606b32c7775cb30",
+        "bytes": 1794,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/grass-block.svg": {
+        "store": "blob",
+        "id": "b68ae683ab76824b657fe1ee964c8965",
+        "bytes": 6692,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/heart.svg": {
+        "store": "blob",
+        "id": "438a4dc2baddceb366640fb5ee0591cc",
+        "bytes": 3231,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/house.svg": {
+        "store": "blob",
+        "id": "7dbe8196b131f7a8434de98c617d5f67",
+        "bytes": 3578,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/key.svg": {
+        "store": "blob",
+        "id": "92f37f24134838561cebff27258ff9f1",
+        "bytes": 2288,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/log.svg": {
+        "store": "blob",
+        "id": "b0d4f02b85d63f1accdd56917cbee16d",
+        "bytes": 7589,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/mushroom.svg": {
+        "store": "blob",
+        "id": "32f9f4962b0194d3be50fe7aa28be471",
+        "bytes": 3293,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/pickaxe.svg": {
+        "store": "blob",
+        "id": "7dcdecb838ee08d1fe138338f2c3f66b",
+        "bytes": 5860,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/pig.svg": {
+        "store": "blob",
+        "id": "7abcd3e554a2debd119b3f20131af36a",
+        "bytes": 3306,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/planks.svg": {
+        "store": "blob",
+        "id": "a9ea101b5062f7918b7f0421b1f4adfd",
+        "bytes": 3804,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/potion.svg": {
+        "store": "blob",
+        "id": "18aee6853ce0c6197b1a363468ce370b",
+        "bytes": 3456,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/shield.svg": {
+        "store": "blob",
+        "id": "1106fdab8a6cbb2a04c6e120b3797202",
+        "bytes": 5181,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/shovel.svg": {
+        "store": "blob",
+        "id": "4132186e6c1d247334f1a19ccc839dc1",
+        "bytes": 4019,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/skull.svg": {
+        "store": "blob",
+        "id": "f691ed8d07959de5cb5c69968af33570",
+        "bytes": 3186,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/slime.svg": {
+        "store": "blob",
+        "id": "addec3453a5d2996e335d43bb4892a6a",
+        "bytes": 3695,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/spider.svg": {
+        "store": "blob",
+        "id": "cd17395270afc8ceee956aa8465b879e",
+        "bytes": 4236,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/star.svg": {
+        "store": "blob",
+        "id": "541be2603f7fefffe4b43c2213e30b91",
+        "bytes": 2734,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/stone-bricks.svg": {
+        "store": "blob",
+        "id": "f5f05d95d5905322eebdf71c748ff871",
+        "bytes": 5415,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/sword.svg": {
+        "store": "blob",
+        "id": "3073639607f8cbfc9105426e6360e3ad",
+        "bytes": 4186,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/torch.svg": {
+        "store": "blob",
+        "id": "550ed0d61994facc58b689f05487f0bf",
+        "bytes": 3384,
+        "type": "image/svg+xml"
+      },
+      "assets/Icons/tree.svg": {
+        "store": "blob",
+        "id": "0296a3284cc9c88f195ef0e31dcf1ec2",
+        "bytes": 3894,
+        "type": "image/svg+xml"
+      }
+    },
+    "blobBytesUsed": 121151
+  }
+}

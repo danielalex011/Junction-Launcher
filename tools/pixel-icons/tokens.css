@@ -1,0 +1,64 @@
+/* Pixel Icons — generated from tokens.json */
+:root, [data-theme="dark"] {
+  --surface: #1f222c; /* Page and tile background behind icons. */
+  --surface-raised: #2a2e3b; /* Raised tiles and slots. */
+  --ink: #f3efe6; /* Text on surface. */
+  --ink-muted: #a9adb8; /* Secondary text on surface. */
+  --outline: #1b1420; /* The 1px outline around every icon. Never change per icon. */
+  --stone-light: #c9ced8; /* Icon palette: stone highlight, metal. */
+  --stone: #8f96a3; /* Icon palette: stone mid tone. */
+  --stone-dark: #3a3f4f; /* Icon palette: stone shadow, mortar, dark bodies. */
+  --grass: #5fb043; /* Icon palette: leaves, grass. */
+  --grass-dark: #357a32; /* Icon palette: leaf and grass shadow. */
+  --wood-light: #dba064; /* Icon palette: wood highlight. */
+  --wood: #b07440; /* Icon palette: wood, dirt. */
+  --wood-dark: #7a4a24; /* Icon palette: bark, seams, wood shadow. */
+  --gold: #f2b230; /* Icon palette: gold, stars, keys. */
+  --gold-light: #ffe27a; /* Icon palette: gold highlight, flame core. */
+  --diamond: #4dd4d0; /* Icon palette: diamond tools and gems. */
+  --diamond-light: #b9f6f2; /* Icon palette: gem highlight. */
+  --red: #e8484a; /* Icon palette: apple, heart, mushroom, roof. */
+  --red-dark: #a32638; /* Icon palette: red shadow. */
+  --purple: #9b57d8; /* Icon palette: potions. */
+  --blue: #4f95ea; /* Icon palette: fish, shield, water. */
+  --fire: #ff9a2e; /* Icon palette: flames. */
+}
+[data-theme="light"] {
+  --surface: #f4f1ea;
+  --surface-raised: #ffffff;
+  --ink: #1b1420;
+  --ink-muted: #5b6170;
+}
+:root {
+  --px: 4px; /* One icon pixel at 4x (64px icon). All spacing is a multiple. */
+  --space-2: 8px; /* Gap between icon tiles. */
+  --space-4: 16px; /* Tile padding around a 64px icon. */
+  --space-8: 32px; /* Section spacing. */
+  --radius-none: 0px; /* Icons and pixel tiles: always square. */
+  --radius-sm: 4px; /* Optional for UI tiles that hold icons. */
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --text-label: 600 12px/16px var(--font-mono);
+  --text-body: 400 14px/20px var(--font-mono);
+  --text-display: 800 104px/98px var(--font-mono);
+}
+.label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.body {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.display {
+  font-family: var(--font-mono);
+  font-size: 104px;
+  line-height: 98px;
+  font-weight: 800;
+  letter-spacing: 0;
+}
