@@ -219,8 +219,45 @@ function rangeText(dep) {
 // ---- reading jars ----------------------------------------------------------------------------------
 
 /** The part of TOML that mods.toml files use: [[tables]] with key = value lines. */
+/**
+ * `mods = [ { modId = 'x', version = '1' }, ]` (an array of inline tables, which some jars use instead of [[mods]]):
+ * cut out of the text and returned as [[mods]] blocks, so the line reader below sees the usual form.
+ */
+function inlineTableArrays(text) {
+  const blocks = [];
+  let out = '';
+  let i = 0;
+  const head = /^[ \t]*["']?([A-Za-z0-9_.-]+)["']?[ \t]*=[ \t]*\[\s*\{/gm;
+  for (let m = head.exec(text); m; m = head.exec(text)) {
+    let j = m.index + m[0].length - 1; // at the first "{"
+    const items = [];
+    let depth = 0; let quote = null; let start = -1; let ok = false;
+    for (; j < text.length; j++) {
+      const c = text[j];
+      if (quote) { if (c === '\\' && quote === '"') j++; else if (c === quote) quote = null; continue; }
+      if (c === '"' || c === "'") quote = c;
+      else if (c === '{') { if (depth++ === 0) start = j + 1; }
+      else if (c === '}') { if (--depth === 0) items.push(text.slice(start, j)); }
+      else if (c === ']' && depth === 0) { ok = true; break; }
+    }
+    if (!ok) break;
+    out += text.slice(i, m.index);
+    i = j + 1;
+    head.lastIndex = i;
+    for (const body of items) {
+      const lines = [`[[${m[1]}]]`];
+      const kv = /([A-Za-z0-9_-]+)\s*=\s*("(?:\\.|[^"\\])*"|'[^']*'|[^,}\n]+)/g;
+      for (let p = kv.exec(body); p; p = kv.exec(body)) lines.push(`${p[1]} = ${p[2].trim()}`);
+      blocks.push(lines.join('\n'));
+    }
+  }
+  return { text: out + text.slice(i), blocks };
+}
+
 function tomlTables(text) {
-  const clean = String(text).replace(/"""[\s\S]*?"""|'''[\s\S]*?'''/g, '""');
+  const stripped = String(text).replace(/"""[\s\S]*?"""|'''[\s\S]*?'''/g, '""');
+  const { text: rest, blocks } = inlineTableArrays(stripped);
+  const clean = [rest, ...blocks].join('\n'); // the cut-out tables go last, so later top-level keys stay top-level
   const tables = [{ name: '', kv: {} }];
   for (const line of clean.split(/\r?\n/)) {
     const head = /^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$/.exec(line);
@@ -549,4 +586,4 @@ function problemText(p) {
   return `${p.by.name} needs ${p.have.name} ${rangeText(p.dep)}, but ${p.have.version} is ${p.have.rel ? 'installed' : 'what this instance uses'}.`;
 }
 
-module.exports = { mavenCompare, inMaven, inFabric, inQuilt, satisfies, tooOld, rangeText, tomlTables, readJar, modsFor, jarLoaders, jarMisfit, CONNECTOR_IDS, collect, checkMods, discouraged, problemText };
+module.exports = { mavenCompare, inMaven, inFabric, inQuilt, satisfies, tooOld, rangeText, tomlTables, tomlMods, readJar, modsFor, jarLoaders, jarMisfit, CONNECTOR_IDS, collect, checkMods, discouraged, problemText };

@@ -36,7 +36,7 @@ const { prepareInstance, launch } = require('../core/minecraft/launch');
 const gclog = require('../core/gclog');
 const { javaMajorFor } = require('../core/minecraft/java');
 const { createHintDetector, attachFiles } = require('../core/minecraft/crashhints');
-const { shortId, sniffImage } = require('../core/util');
+const { shortId, sniffImage, safeJoin } = require('../core/util');
 const { loadBuildConfig } = require('../core/build-config');
 const { HttpError, describeError } = require('../core/http');
 const { findJavas, testJava } = require('../core/javafinder');
@@ -45,6 +45,7 @@ const memrec = require('../core/memrec');
 const { cacheInfo, clearCache } = require('../core/storage');
 const { diskSpace, checkSpace, MIN_FREE_BYTES, MIN_FREE_PERCENT } = require('../core/space');
 const { inspectSource, planCopy, copyFrom, compareWorld } = require('../core/content/worldcopy');
+const { listWorlds, worldDetails, worldDirOf, setDataPack, backupWorld, lookupModNames, withModrinth, installPlan } = require('../core/worlds');
 const { Templates } = require('../core/content/templates');
 const { buildDebugInfo } = require('../core/debuginfo');
 const { readLicenses } = require('../core/licenses');
@@ -940,6 +941,69 @@ function registerIpc() {
       ctx, sourceDir, targetDir: instances.gameDir(targetId), backupRoot: path.join(instances.instDir(targetId), 'backups'),
       targetMc: inst.mcVersion, choices: choices || {}, confirmed: confirmed === true, report: t.update,
     }), { instanceId: targetId, kind: 'other', icon: 'instance', heavy: true });
+  });
+
+  // --- worlds (the Worlds tab): level.dat is only read, and nothing touches a world while the game runs
+  const closedFirst = (id, what) => { if (running.has(id)) throw new Error(`Close the game first: ${what} only while the game is closed.`); };
+  // The pre-launch check's cached jar reads, so a big mods folder isn't read again for every world.
+  const worldJars = async (inst) => (inst.loader?.type && inst.loader.type !== 'vanilla' ? depfix.scan(inst.id) : undefined);
+  handle('worlds:list', async (id) => {
+    const inst = await instances.get(id);
+    return listWorlds(instances.gameDir(id), inst, { enabledFiles: () => worldJars(inst) }); // read only if a world needs it
+  });
+  // A world with the names of mods that aren't installed looked up on Modrinth (cached; never more than a few seconds).
+  const worldWithNames = async (inst, folder) => {
+    const w = await worldDetails(instances.gameDir(inst.id), folder, inst, { enabledFiles: await worldJars(inst) });
+    const ids = w.mods.list.filter((m) => m.status !== 'installed').map((m) => m.modId);
+    let names = new Map();
+    if (ids.length) {
+      const slow = new Promise((r) => { setTimeout(() => r(new Map()), 6000).unref?.(); });
+      names = await Promise.race([lookupModNames(ctx, sources.modrinth, ids).catch(() => new Map()), slow]);
+    }
+    const mods = withModrinth(w.mods, names);
+    return { ...w, mods, install: installPlan(w, inst.mcVersion, mods) };
+  };
+  handle('worlds:details', async (id, folder) => {
+    const inst = await instances.get(id);
+    return { ...(await worldWithNames(inst, folder)), running: running.has(id) };
+  });
+  handle('worlds:installMissing', async (id, folder) => {
+    closedFirst(id, 'mods can be installed');
+    const inst = await instances.get(id);
+    const w = await worldWithNames(inst, folder);
+    if (!w.install.show) throw new Error(w.install.why || 'There are no missing mods Junction can install.');
+    const todo = w.mods.list.filter((m) => m.status === 'missing' && m.modrinth?.projectId);
+    return ctx.tasks.run(`Installing ${todo.length} missing mod${todo.length === 1 ? '' : 's'} for "${w.name}"`, async (t) => {
+      const installed = []; const failed = [];
+      for (const [i, m] of todo.entries()) {
+        t.update(i / todo.length, m.name || m.modId);
+        try {
+          await content.installProject(id, { source: 'modrinth', id: m.modrinth.projectId }, 'mod', {});
+          installed.push(m.name || m.modId);
+        } catch (e) { failed.push({ title: m.name || m.modId, why: e instanceof HttpError ? describeError(e) : String(e?.message || e) }); }
+      }
+      t.update(1, 'Done');
+      return { installed, failed, notFound: w.install.notFound };
+    }, { instanceId: id, kind: 'mod', icon: 'mod' });
+  });
+  handle('worlds:setPack', async (id, folder, name, on) => {
+    closedFirst(id, 'data packs can be turned on or off');
+    return setDataPack(instances.gameDir(id), folder, name, on === true);
+  });
+  handle('worlds:openFolder', async (id, folder) => shell.openPath(worldDirOf(instances.gameDir(id), folder)));
+  handle('worlds:backup', async (id, folder) => {
+    closedFirst(id, 'worlds can be backed up');
+    const inst = await instances.get(id);
+    const backupRoot = path.join(instances.instDir(id), 'backups', 'worlds');
+    return ctx.tasks.run(`Backing up "${folder}" (${inst.name})`, (t) => backupWorld(ctx, instances.gameDir(id), folder, backupRoot, {
+      report: t.update, onCancel: t.onCancel,
+    }), { instanceId: id, kind: 'other', icon: 'instance' });
+  });
+  handle('worlds:showBackup', async (id, fileName) => {
+    const dir = path.join(instances.instDir(id), 'backups', 'worlds');
+    const p = fileName ? safeJoin(dir, path.basename(String(fileName))) : null;
+    if (p && fs.existsSync(p)) shell.showItemInFolder(p);
+    else { fs.mkdirSync(dir, { recursive: true }); await shell.openPath(dir); }
   });
 
   // --- instance templates (the recipe of an instance: project IDs, no jar files)

@@ -20,6 +20,7 @@ async function renderPackInstance(inst, params, token) {
   const tabs = [
     { id: 'content', label: 'Content', icon: 'box' },
     { id: 'changelog', label: 'Changelog', icon: 'file' },
+    { id: 'worlds', label: 'Worlds', icon: 'globe' },
     { id: 'logs', label: 'Logs', icon: 'terminal' },
     { id: 'settings', label: 'Settings', icon: 'sliders' },
   ];
@@ -53,6 +54,7 @@ async function renderPackInstance(inst, params, token) {
     if (stale(token)) return;
     await renderPackContent(inst, sub, body, token);
   } else if (tab === 'changelog') await renderPackChangelog(inst, body, token);
+  else if (tab === 'worlds') await renderWorldsTab(inst, body, params, token);
   else if (tab === 'logs') await renderLogsTab(inst, body);
   else await renderInstSettings(inst, body);
 }

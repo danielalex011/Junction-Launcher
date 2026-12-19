@@ -26,6 +26,7 @@ async function renderInstance(params, token) {
     { id: 'mod', label: 'Mods', icon: 'box', hide: inst.loader?.type === 'vanilla' },
     { id: 'resourcepack', label: 'Resource packs', icon: 'grid' },
     { id: 'shader', label: 'Shaders', icon: 'compass' },
+    { id: 'worlds', label: 'Worlds', icon: 'globe' },
     { id: 'logs', label: 'Logs', icon: 'terminal' },
     { id: 'settings', label: 'Settings', icon: 'sliders' },
   ].filter((t) => !t.hide);
@@ -59,6 +60,7 @@ async function renderInstance(params, token) {
     if (!stale(token) && list?.length) failedSlot.replaceChildren(failedNotice(inst, list, () => go('instance', state.params)));
   }).catch(() => {});
   if (['mod', 'resourcepack', 'shader'].includes(activeTab)) await renderContentTab(inst, activeTab, content, token);
+  else if (activeTab === 'worlds') await renderWorldsTab(inst, content, params, token);
   else if (activeTab === 'logs') await renderLogsTab(inst, content);
   else await renderInstSettings(inst, content);
 }
