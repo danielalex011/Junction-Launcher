@@ -1,0 +1,14 @@
+{
+  "about": "A required mod was removed since the last good launch: the rule says it is missing, and the verdict adds when it started with a Put it back button.",
+  "crash": "fabric-missing-dependency",
+  "installed": [{ "modId": "betterstats", "title": "Better Statistics Screen", "version": "3.12.6" }],
+  "lastGood": [{ "modId": "betterstats", "title": "Better Statistics Screen", "version": "3.12.6" }, { "modId": "tcdcommons", "title": "TCDCommons API", "version": "3.12.2" }],
+  "expect": {
+    "label": "Cause", "text": "TCDCommons API is missing",
+    "change": "This started after you removed TCDCommons API 3.12.2.",
+    "suspects": [["tcdcommons", "changed-named"], ["betterstats", "rule"]],
+    "others": [],
+    "lead": ["restore", "install"], "firstLabel": "Put TCDCommons API back",
+    "hunt": false
+  }
+}

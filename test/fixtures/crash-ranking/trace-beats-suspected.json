@@ -1,0 +1,14 @@
+{
+  "about": "No good launch yet: the stack trace's mod (The Twilight Forest) is the most likely cause. Nothing to go back to, so no Go back button; no rule decided, so Find the culprit is offered further down.",
+  "crash": "neoforge-stack-trace",
+  "installed": [{ "modId": "twilightforest", "title": "The Twilight Forest", "version": "4.8.3345" }],
+  "lastGood": null,
+  "expect": {
+    "label": "Most likely cause", "text": "The Twilight Forest",
+    "change": "",
+    "suspects": [["twilightforest", "trace"]],
+    "others": [],
+    "lead": ["retry-off"], "firstLabel": "Disable it and try again",
+    "hunt": true
+  }
+}

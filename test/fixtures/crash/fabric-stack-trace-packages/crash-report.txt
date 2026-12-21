@@ -1,0 +1,34 @@
+---- Minecraft Crash Report ----
+// My bad.
+
+Time: 2026-03-18 17:23:31
+Description: Bootstrap
+
+java.lang.ExceptionInInitializerError
+	at knot//com.zurrtum.create.content.kinetics.simpleRelays.ShaftBlock.<clinit>(ShaftBlock.java:35)
+	at knot//com.zurrtum.create.AllBlocks.register(AllBlocks.java:3573)
+	at knot//com.zurrtum.create.AllBlocks.<clinit>(AllBlocks.java:180)
+	at knot//com.zurrtum.create.AllEarlyRegistries.onBlockRegister(AllEarlyRegistries.java:8)
+	at java.base/java.lang.Iterable.forEach(Unknown Source)
+	at knot//com.zurrtum.create.api.registry.CreateRegisterPlugin.registerBlock(CreateRegisterPlugin.java:46)
+	at knot//net.minecraft.world.level.block.Blocks.handler$zha000$create$register(Blocks.java:1456)
+	at knot//net.minecraft.world.level.block.Blocks.<clinit>(Blocks.java:1386)
+	at knot//net.minecraft.world.level.block.FireBlock.bootStrap(FireBlock.java:324)
+	at knot//net.minecraft.server.Bootstrap.bootStrap(Bootstrap.java:57)
+	at knot//net.minecraft.client.main.Main.main(Main.java:133)
+	at net.fabricmc.loader.impl.game.minecraft.MinecraftGameProvider.launch(MinecraftGameProvider.java:514)
+	at net.fabricmc.loader.impl.launch.knot.Knot.launch(Knot.java:72)
+	at net.fabricmc.loader.impl.launch.knot.KnotClient.main(KnotClient.java:23)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(Unknown Source)
+	at java.base/java.lang.reflect.Method.invoke(Unknown Source)
+	at com.modrinth.theseus.MinecraftLaunch.relaunch(MinecraftLaunch.java:61)
+	at com.modrinth.theseus.MinecraftLaunch.main(MinecraftLaunch.java:28)
+Caused by: java.lang.NullPointerException: Cannot read the array length because "this.propertyKeys" is null
+	at knot//net.minecraft.world.level.block.state.StateHolder.getValues(StateHolder.java:161)
+	at knot//net.frozenblock.wilderwild.block.impl.SnowloggingUtils.supportsSnowlogging(SnowloggingUtils.java:63)
+	at knot//net.frozenblock.wilderwild.block.impl.SnowloggingUtils.isSnowlogged(SnowloggingUtils.java:76)
+	at knot//net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase.wrapOperation$cpi000$wilderwild$wilderWild$useShapeForLightOcclusion(BlockBehaviour.java:4098)
+	at knot//net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase.<init>(BlockBehaviour.java:827)
+	at knot//net.minecraft.world.level.block.state.BlockState.<init>(BlockState.java:13)
+	at knot//com.zurrtum.create.catnip.placement.IPlacementHelper.<clinit>(IPlacementHelper.java:30)
+	... 18 more

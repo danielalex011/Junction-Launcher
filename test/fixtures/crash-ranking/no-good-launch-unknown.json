@@ -1,0 +1,14 @@
+{
+  "about": "No good launch and no rule: the verdict says the cause isn't in the logs and Find the culprit is the button right under it.",
+  "crash": "unknown-watchdog",
+  "installed": [{ "modId": "sodium", "title": "Sodium", "version": "0.6.3" }],
+  "lastGood": null,
+  "expect": {
+    "label": "Cause", "text": "Not found in the logs",
+    "change": "",
+    "suspects": [],
+    "others": [],
+    "lead": ["hunt"], "firstLabel": "Find the culprit",
+    "hunt": true
+  }
+}

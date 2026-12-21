@@ -1,0 +1,3 @@
+[12:00:02] [Render thread/INFO]: Backend library: LWJGL version 3.3.3
+[12:00:02] [Render thread/ERROR]: GLFW error 65542: WGL: The driver does not appear to support OpenGL
+[12:00:02] [Render thread/FATAL]: Unable to create the game window

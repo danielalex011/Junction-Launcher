@@ -205,9 +205,242 @@ on('inst:hint', ({ id, name, hint }) => {
   if (box) box.append(logHintCard(id, hint));
 });
 
+// ----- Crash Assistant: after a crash, what caused it in plain words and the fixes that make sense
+const CRASH_SURE = { high: ['Very likely', 'good'], medium: ['Likely', 'warn'], low: ['Not sure', 'bad'] };
+const CRASH_FALLBACK_CAUSES = ['suspected-mod', 'stack-trace', 'unknown'];
+
+/** A saved crash from before the verdict line existed still gets one. */
+function crashVerdict(crash) {
+  if (crash.verdict) return crash.verdict;
+  return { sure: crash.confidence === 'high', label: crash.confidence === 'high' ? 'Cause' : 'Most likely cause', text: crash.short || crash.title, why: null, changeText: '', fixes: crash.fixes || [], others: [], hunt: crash.cause === 'unknown' };
+}
+
+/** One Crash Assistant button. f: a fix from the analyzer; again(): redraw the box (after a hunt starts, say). */
+function crashFixButton(instId, crash, f, { primary = false, again = () => {} } = {}) {
+  const busy = async (btn, fn) => { btn.disabled = true; try { await fn(); } catch (e) { toast(e.message, 'error'); btn.disabled = false; } };
+  const settings = (what) => { go('instance', { id: instId, tab: 'settings' }); toast(what, 'info', 7000); };
+  const locked = (file) => f.locked || ['pack', 'pack2'].includes((crash.mods || []).find((m) => m.file === file)?.layer);
+  const offNote = (file, title) => (locked(file) ? ` ${title} belongs to the modpack: it is only turned off, not removed. Turn it on again from the Content tab.` : '');
+  const done = (b, text) => b.replaceChildren(icon('check', 14), text);
+  const kinds = {
+    disable: ['power', async (b) => {
+      const title = f.label.replace(/^Turn off /, '');
+      await call('content:toggle', instId, f.file, false);
+      toast(`${title} is turned off. Press Play to try again.${offNote(f.file, title)}`, 'good', 9000);
+      done(b, 'Turned off');
+    }],
+    'retry-off': ['power', async (b) => {
+      await call('content:toggle', instId, f.file, false);
+      toast(`${f.title} is turned off. Starting the game again…${offNote(f.file, f.title)}`, 'good', 9000);
+      done(b, 'Turned off');
+      play(await call('inst:get', instId));
+    }],
+    rollback: ['undo', async (b) => {
+      const r = await call('crash:rollback', instId, f.file, f.prev);
+      toast(r?.already ? `${f.title} is already the version that worked.` : `${f.title} is back to ${f.to || 'the version that worked'}. Press Play to try again. Undo it under Updates if you change your mind.`, 'good', 9000);
+      done(b, 'Done');
+    }],
+    restore: ['download', async (b) => {
+      await call('content:install', instId, { source: f.prev.source, projectId: f.prev.projectId, type: 'mod', versionId: f.prev.versionId, title: f.title });
+      toast(`${f.title} is back. Press Play to try again.`, 'good');
+      done(b, 'Put back');
+    }],
+    enable: ['power', async (b) => { await call('content:toggle', instId, f.file, true); toast(`${f.title} is on again. Press Play to try again.`, 'good'); done(b, 'Turned on'); }],
+    hunt: ['search', async () => { if (await startCulpritHunt(instId)) again(); }],
+    install: ['compass', async () => go('browse', { instanceId: instId, type: 'mod', query: f.query })],
+    page: ['external', async () => {
+      const inst = await call('inst:get', instId);
+      const item = (await call('content:list', instId, 'mod')).find((x) => x.file === f.file);
+      if (!item) throw new Error("That mod isn't in this instance any more.");
+      openModPage(inst, item, 'mod');
+    }],
+    java: ['sliders', async () => settings(f.version ? `Under Java & memory, clear the Java path to use the automatic Java, or pick Java ${f.version} or newer.` : 'Under Java & memory, clear the Java path to use the automatic Java.')],
+    memory: ['sliders', async () => settings('Under Java & memory, pick Recommended or set a higher Custom amount.')],
+    settings: ['sliders', async () => settings('Pick a newer loader version under General.')],
+    config: ['file', async () => call('crash:openConfig', instId, f.path)],
+    driver: ['external', async () => {
+      if (f.url) await call('shell:open', f.url);
+      else toast('Open Windows Update, or the website of your graphics card\'s maker (NVIDIA, AMD or Intel), and install the newest driver.', 'info', 9000);
+    }],
+    report: ['file', async () => call('crash:openReport', instId)],
+  };
+  const k = kinds[f.kind];
+  if (!k) return null;
+  const b = h('button', { class: `btn sm${primary ? ' primary' : ''}`, type: 'button', 'data-fix': f.kind, onclick: () => busy(b, () => k[1](b)) }, icon(k[0], 14), f.label);
+  return b;
+}
+
+
+/**
+ * The card above the log. crash: what crash:get / inst:crash give (already scrubbed in the main process).
+ * Short on purpose: the headline (the cause, or the change that caused it), one sentence, the one fix that matters, the
+ * mods as chips, then Copy summary and "What the logs say" (the lines, and the crash report).
+ */
+function crashCard(instId, crash, onDismiss, again = () => {}) {
+  const [sure, sureCls] = CRASH_SURE[crash.confidence] || CRASH_SURE.low;
+  const v = crashVerdict(crash);
+  const hasReport = Boolean(crash.files?.crashReport || crash.files?.hsErr);
+  const btn = (f, primary) => crashFixButton(instId, crash, f, { primary, again });
+  let main = (v.fixes || []).find((f) => crashFixButton(instId, crash, f)) || null;
+  // Always a button right under the verdict: nothing to fix from here means the crash report is the next thing to read.
+  if (!main && hasReport) main = { kind: 'report', label: 'Open crash report' };
+  const headline = v.causeChange && v.changeText
+    ? h('div', { class: 'crash-verdict' }, h('b', { class: 'crash-verdict-text' }, v.changeText.replace(/\.$/, '')))
+    : h('div', { class: 'crash-verdict' }, h('span', { class: 'crash-verdict-label' }, `${v.label}: `), h('b', { class: 'crash-verdict-text' }, v.text));
+  const sentence = v.sentence || v.why || crash.explanation;
+  const shown = (crash.mods || []).slice(0, 6);
+  const extraHunt = v.hunt && main?.kind !== 'hunt' ? { kind: 'hunt', label: 'Find the culprit' } : null;
+  const reportBtn = hasReport && main?.kind !== 'report'
+    ? h('button', { class: 'btn sm', type: 'button', onclick: (e) => { const b = e.currentTarget; b.disabled = true; call('crash:openReport', instId).catch((err) => toast(err.message, 'error')).finally(() => { b.disabled = false; }); } }, icon('file', 14), 'Open crash report')
+    : null;
+  return h('div', { class: 'notice bad crash-card', 'data-cause': crash.cause },
+    icon('alert'),
+    h('div', { class: 'grow' },
+      h('div', { class: 'crash-head' },
+        h('span', { class: 'crash-kicker' }, 'Crash Assistant'),
+        h('span', { class: `badge plain ${sureCls}`, title: 'How sure Junction is about the cause' }, sure),
+        crash.at ? h('span', { class: 'faint small' }, ago(crash.at)) : null,
+        h('button', { class: 'btn icon crash-x', type: 'button', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: async () => {
+          try { await call('crash:dismiss', instId); } catch { /* already gone */ }
+          onDismiss();
+        } }, icon('x', 14))),
+      headline,
+      // Unsure: the change is a clue, said under the guess. Sure and caused by it: it is already the headline.
+      v.changeText && !v.causeChange ? h('div', { class: 'crash-change small' }, v.changeText) : null,
+      sentence ? h('div', { class: 'small crash-why' }, sentence) : null,
+      main ? h('div', { class: 'row wrap crash-fixes crash-lead' }, btn(main, true)) : null,
+      v.others?.length ? h('div', { class: 'crash-others small' },
+        h('div', { class: 'faint' }, 'Other suspects'),
+        h('ol', null, v.others.map((o) => h('li', null,
+          h('span', null, h('b', null, o.title), h('span', { class: 'faint' }, ` · ${o.why}`)),
+          h('span', { class: 'row wrap' }, (o.fixes || []).slice(0, 1).map((f) => btn(f, false))))))) : null,
+      shown.length ? h('div', { class: 'crash-mods small' }, shown.map((m) => h('span', { class: 'badge plain' }, m.title)),
+        crash.mods.length > shown.length ? h('span', { class: 'faint' }, `+${crash.mods.length - shown.length} more`) : null) : null,
+      h('div', { class: 'row wrap crash-fixes' },
+        extraHunt ? btn(extraHunt, false) : null,
+        h('button', { class: 'btn sm', type: 'button', onclick: () => { navigator.clipboard.writeText(crash.summary || crash.title); toast('Summary copied. Usernames, tokens and IDs are left out.', 'good'); } }, icon('copy', 14), 'Copy summary')),
+      crash.evidenceLines?.length || reportBtn ? h('details', { class: 'crash-lines' }, h('summary', null, crash.cause === 'unknown' ? 'The most relevant error lines' : 'What the logs say'),
+        crash.evidenceLines?.length ? h('pre', null, crash.evidenceLines.join('\n')) : null,
+        reportBtn ? h('div', { class: 'row wrap' }, reportBtn) : null) : null));
+}
+
+/** Asks before a culprit hunt starts (it says how many launches it takes and which modpack mods it turns off). Returns whether it started. */
+async function startCulpritHunt(instId) {
+  const p = await call('hunt:preview', instId);
+  const ok = await new Promise((resolve) => {
+    let answered = false;
+    const para = (text) => (text ? h('p', { style: { margin: '0 0 10px', lineHeight: 1.5 } }, text) : null);
+    modal({
+      title: 'Find the culprit',
+      body: h('div', null,
+        para(`Junction turns off half of the ${p.total} mods in question, you press Play, and then you tell it whether the game crashed. It keeps the half with the culprit and repeats until one mod is left. That takes about ${p.rounds} launches.`),
+        para(p.libraries ? `${p.libraries} ${p.libraries === 1 ? 'mod stays' : 'mods stay'} on the whole time because other mods need ${p.libraries === 1 ? 'it' : 'them'}.` : null),
+        para(p.packMods ? `${p.packMods} of the mods in question belong to the modpack${p.packName ? ` ${p.packName}` : ''}. They are only turned off for the test, never removed or changed.` : null),
+        para('At the end every mod is turned back on, except the one that crashes the game. You can stop at any time and everything is turned back on.')),
+      actions: [
+        { label: 'Cancel', class: 'ghost', onClick: () => { answered = true; resolve(false); } },
+        { label: 'Start', class: 'primary', onClick: () => { answered = true; resolve(true); } },
+      ],
+      onClose: () => { if (!answered) resolve(false); },
+    });
+  });
+  if (!ok) return false;
+  const s = await call('hunt:start', instId);
+  toast(`${s.offNow.length} mods are off for the first test. Press Play.`, 'info');
+  return true;
+}
+
+/** The culprit hunt's panel in place of the crash card. */
+function huntCard(instId, hunt, again) {
+  const busy = async (btn, fn) => { btn.disabled = true; try { await fn(); } catch (e) { toast(e.message, 'error'); btn.disabled = false; } };
+  const button = (label, ico, fn, cls = '') => { const b = h('button', { class: `btn sm ${cls}`.trim(), type: 'button', onclick: () => busy(b, fn) }, ico ? icon(ico, 14) : null, label); return b; };
+  const answer = (crashed) => async () => { await call('hunt:answer', instId, crashed); again(); };
+  const stop = button('Stop and turn everything back on', 'x', async () => { const r = await call('hunt:stop', instId); toast(r.restored ? `${r.restored} mods are on again.` : 'The test is stopped.', 'good'); again(); }, 'ghost');
+  const playBtn = (label = 'Play') => button(label, 'play', async () => play(await call('inst:get', instId)), 'primary');
+  const left = hunt.candidates.length;
+  const r = hunt.result;
+  const title = (f) => hunt.mods[f]?.title || f;
+  let head;
+  let text;
+  let actions;
+  if (hunt.phase === 'done' && r?.culprit) {
+    const locked = ['pack', 'pack2'].includes(r.layer);
+    head = `Found it: ${r.title}`;
+    text = `The game works with only ${r.title} turned off, so it is the culprit. It stays off and every other mod is back on.${locked ? ' It belongs to the modpack: it is only turned off, not removed.' : ''} Look for an update, or tell its author about the crash.`;
+    actions = [
+      button(`Open ${r.title}'s page`, 'external', async () => {
+        const inst = await call('inst:get', instId);
+        const item = (await call('content:list', instId, 'mod')).find((x) => x.file === r.culprit);
+        if (!item) throw new Error("That mod isn't in this instance any more.");
+        openModPage(inst, item, 'mod');
+      }, 'primary'),
+      button(`Turn ${r.title} back on`, 'power', async () => { await call('content:toggle', instId, r.culprit, true); await call('hunt:stop', instId); again(); }),
+      button('Done', 'check', async () => { await call('hunt:stop', instId); again(); }),
+    ];
+  } else if (hunt.phase === 'done') {
+    head = "It isn't one mod";
+    text = `With only ${r?.title || 'the last mod'} turned off, the game still crashed. So the crash doesn't come from a single mod: it may take two mods together, a library mod, the loader or a setting. Every mod is back on.`;
+    actions = [button('Done', 'check', async () => { await call('hunt:stop', instId); again(); }, 'primary')];
+  } else if (hunt.lastExit) {
+    const e = hunt.lastExit;
+    head = 'Did it crash?';
+    text = e.killed ? 'You stopped the game from Junction, so it can\'t tell.' : e.crashed ? 'Junction saw a crash.' : 'The game closed without crashing.';
+    const yes = button('Yes, it crashed', null, answer(true), e.crashed && !e.killed ? 'primary' : '');
+    const no = button('No, it worked', null, answer(false), !e.crashed && !e.killed ? 'primary' : '');
+    actions = [yes, no, button('Play again', 'play', async () => play(await call('inst:get', instId)), 'ghost'), stop];
+  } else if (hunt.phase === 'confirm') {
+    head = `Last check: only ${title(hunt.offNow[0])} is off`;
+    text = `If the game works now, ${title(hunt.offNow[0])} is the culprit. Press Play, then come back here.`;
+    actions = [playBtn(), stop];
+  } else {
+    head = `${hunt.offNow.length} of ${left} mods are off for this test`;
+    text = `The culprit is one of ${left} mods${hunt.step === 1 ? '' : ' (the others are ruled out and back on)'}. Press Play and see whether the game crashes, then come back here.`;
+    actions = [playBtn(), stop];
+  }
+  return h('div', { class: 'notice warn crash-card hunt-card', 'data-phase': hunt.phase },
+    icon('search'),
+    h('div', { class: 'grow' },
+      h('div', { class: 'crash-head' },
+        h('span', { class: 'crash-kicker' }, 'Find the culprit'),
+        hunt.phase === 'done' ? null : h('span', { class: 'badge plain' }, `Step ${hunt.step} of about ${Math.max(hunt.rounds, hunt.step)}`)),
+      h('div', { class: 'crash-verdict' }, h('b', { class: 'crash-verdict-text' }, head)),
+      h('div', { class: 'small crash-why' }, text),
+      h('div', { class: 'row wrap crash-fixes crash-lead' }, actions)));
+}
+
+/** Fills (or empties) an instance's crash box: the culprit hunt while one runs, else the crash card. Live hints are hidden meanwhile. */
+function showCrash(box, instId, crash, hunt = null) {
+  const again = () => refreshCrashBox(box, instId);
+  box.replaceChildren(hunt ? huntCard(instId, hunt, again) : crash ? crashCard(instId, crash, () => showCrash(box, instId, null), again) : '');
+  const hints = box.parentNode?.querySelector('.log-hints'); // the same Logs tab
+  if (hints) hints.hidden = Boolean(crash || hunt);
+}
+async function refreshCrashBox(box, instId) {
+  const [hunt, crash] = await Promise.all([call('hunt:get', instId).catch(() => null), call('crash:get', instId).catch(() => null)]);
+  if (document.body.contains(box)) showCrash(box, instId, crash, hunt);
+}
+const crashBoxOf = (id) => document.querySelector(`.crash-box[data-inst="${CSS.escape(String(id))}"]`);
+
+on('inst:crash', ({ id, name, crash }) => {
+  const box = crashBoxOf(id);
+  if (box) showCrash(box, id, crash);
+  if (!crash) return;
+  const here = state.view === 'instance' && state.params.id === id && state.params.tab === 'logs';
+  const v = crashVerdict(crash);
+  toast(`Minecraft crashed: ${v.text || crash.short}${here ? '' : ` (${name})`}`, 'error', 12000, here ? null : { label: 'View', onClick: () => go('instance', { id, tab: 'logs' }) });
+});
+
+on('inst:hunt', ({ id, name, hunt }) => {
+  const box = crashBoxOf(id);
+  if (box) showCrash(box, id, null, hunt);
+  const here = state.view === 'instance' && state.params.id === id && state.params.tab === 'logs';
+  toast(`Test finished${here ? '' : ` (${name})`}. Did it crash?`, 'info', 12000, here ? null : { label: 'Answer', onClick: () => go('instance', { id, tab: 'logs' }) });
+});
+
 async function renderLogsTab(inst, root) {
   const box = h('div', { class: 'log' });
   const hintsBox = h('div', { class: 'log-hints', 'data-inst': inst.id });
+  const crashBox = h('div', { class: 'crash-box', 'data-inst': inst.id });
   call('inst:hints', inst.id).then((list) => { for (const hint of list) hintsBox.append(logHintCard(inst.id, hint)); }).catch(() => {});
   let auto = true;
   box.addEventListener('scroll', () => { auto = box.scrollTop + box.clientHeight >= box.scrollHeight - 30; });
@@ -229,8 +462,10 @@ async function renderLogsTab(inst, root) {
       h('button', { class: 'btn', type: 'button', onclick: () => { navigator.clipboard.writeText([...box.children].map((c) => c.textContent).join('\n')); toast('Log copied'); } }, icon('copy'), 'Copy'),
       h('button', { class: 'btn', type: 'button', onclick: () => call('inst:openFolder', inst.id, 'logs') }, icon('folder'), 'Logs folder'),
       h('button', { class: 'btn', type: 'button', onclick: () => call('inst:openFolder', inst.id, 'crash-reports') }, icon('alert'), 'Crash reports')),
+    crashBox,
     hintsBox,
     box);
+  refreshCrashBox(crashBox, inst.id).catch(() => {}); // after the tab is on the page: the box checks it still is
 }
 
 // ----- instance settings tab

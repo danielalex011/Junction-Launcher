@@ -16,6 +16,8 @@ const { describeError, HttpError } = require('../http');
 const { pickVersion } = require('../sources/choose');
 const { sameVariant } = require('./variant');
 const { findUnknown, entriesFromPaths } = require('./vetting');
+const { findSibling } = require('./siblings');
+const { LOADER_NAMES } = require('../loaders');
 const CF_RELEASE = { 1: 'release', 2: 'beta', 3: 'alpha' }; // CurseForge's releaseType numbers in latestFilesIndexes
 
 /** HTTP errors already name the site; other failures (no connection, ...) get the site put in front. */
@@ -384,6 +386,7 @@ class ContentManager {
   async sendToInstance(srcId, rels, targetId, { report = () => {} } = {}) {
     if (srcId === targetId) throw new Error('Pick a different instance to send these to.');
     const target = await this.instances.get(targetId);
+    const srcInst = await this.instances.get(srcId).catch(() => null);
     const srcIdx = await this.instances.readIndex(srcId);
     const out = { installed: [], copied: [], skipped: [], unavailable: [], blocked: [], warnings: [] };
     const okLoaders = compatibleLoaders(target.loader?.type, target.mcVersion);
@@ -405,6 +408,12 @@ class ContentManager {
         if (e.meta?.modId && summary.modIds.has(e.meta.modId)) { out.skipped.push({ title, reason: `already provided by ${path.basename(summary.modIds.get(e.meta.modId))}` }); continue; }
         let version;
         try { version = await this.bestVersion(e.source, e.projectId, target, type); } catch (err) { out.unavailable.push({ title, reason: `couldn't check: ${describeError(err)}` }); continue; }
+        if (!version && type === 'mod' && srcInst?.loader?.type !== target.loader?.type) {
+          // The same author's edition for the target's loader ("c2me-fabric" -> "c2me-neoforge"), checked by owner IDs.
+          const sib = await findSibling(this, { source: e.source, projectId: e.projectId }, target);
+          if (sib && (summary.byProject.has(`${e.source}:${sib.project.id}`) || summary.titles.has(matchKey(sib.project.title)))) { out.skipped.push({ title, reason: `already installed as ${sib.project.title}` }); continue; }
+          if (sib) { version = sib.version; out.warnings.push(`${title}: used the ${LOADER_NAMES[target.loader.type] || target.loader.type} edition, ${sib.project.title}.`); }
+        }
         if (!version) { out.unavailable.push({ title, reason: `no version for Minecraft ${target.mcVersion}${type === 'mod' ? forMods : ''}` }); continue; }
         try {
           const r = await this.installVersion(targetId, version, { type });
@@ -891,6 +900,65 @@ class ContentManager {
     }
     await fsp.rm(bdir, { recursive: true, force: true });
     return { restored: rec.items.length };
+  }
+
+  /**
+   * The Crash Assistant's "Go back to <version>": puts back the copy of a mod the last good launch ran with.
+   * prev: that launch's snapshot of it ({ sha1, source, projectId, versionId, fileName, version, title }).
+   * Uses the update backup of that exact file when there is one, else that version from its site. Either way it is
+   * recorded like an update, so Undo in the update history works. Modpack files are refused: they follow the pack.
+   */
+  async rollbackMod(instId, rel, prev) {
+    const title = prev?.title || path.basename(String(rel));
+    if ((await this.lockedRels(instId, [rel])).length) throw new Error(`${title} is part of the modpack, so it follows the pack's versions. Turn it off instead.`);
+    const idx = await this.instances.readIndex(instId);
+    const cur = idx.files[rel];
+    if (!cur) throw new Error(`${title} isn't in this instance any more.`);
+    if (prev?.sha1 && cur.sha1 === prev.sha1) return { restored: 0, already: true };
+    // 1. An update backup of that very file.
+    if (prev?.sha1) {
+      for (const name of (await fsp.readdir(this.backupsDir(instId)).catch(() => [])).sort().reverse()) {
+        const bdir = path.join(this.backupsDir(instId), name);
+        const rec = await readJson(path.join(bdir, 'update.json'), null);
+        const item = rec?.items?.find((x) => x.backup && x.oldEntry?.sha1 === prev.sha1);
+        if (!item || !(await exists(path.join(bdir, item.backup)))) continue;
+        return this.swapInFile(instId, rel, { from: path.join(bdir, item.backup), newRel: item.oldRel, entry: item.oldEntry, title, fromVersion: prev.version });
+      }
+    }
+    // 2. That version from its site.
+    if (prev?.versionId && (prev.source === 'modrinth' || prev.source === 'curseforge')) {
+      const version = prev.source === 'modrinth' ? await this.sources.modrinth.version(prev.versionId) : (await this.sources.curseforge.files([prev.versionId]))[0];
+      if (!version) throw new Error(`${title} ${prev.version || ''} is no longer on ${prev.source === 'modrinth' ? 'Modrinth' : 'CurseForge'}.`.replace(/\s+\./, '.'));
+      const r = await this.applyUpdates(instId, [{ file: rel, title, type: 'mod', version, current: cur.meta?.version || cur.versionName || '' }]);
+      if (!r.installed.length && r.warnings.length) throw new Error(r.warnings[0]);
+      return { restored: r.installed.length, backup: r.backup, blocked: r.blocked };
+    }
+    throw new Error(`Junction no longer has the copy of ${title} that worked${prev?.version ? ` (${prev.version})` : ''}. Download that version from its page.`);
+  }
+
+  /** Replaces `rel` with a saved file (backed up first, recorded like an update so it can be undone). */
+  async swapInFile(instId, rel, { from, newRel, entry, title, fromVersion }) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const bdir = path.join(this.backupsDir(instId), stamp);
+    const before = await this.instances.readIndex(instId);
+    const onPath = this.instances.contentPath(instId, rel, true);
+    const offPath = this.instances.contentPath(instId, rel, false);
+    const wasDisabled = !(await exists(onPath)) && (await exists(offPath));
+    const src = wasDisabled ? offPath : onPath;
+    let backup = null;
+    if (await exists(src)) {
+      backup = rel + (wasDisabled ? '.disabled' : '');
+      await ensureDir(path.dirname(path.join(bdir, backup)));
+      await fsp.copyFile(src, path.join(bdir, backup));
+    }
+    await this.removeFiles(instId, [rel]);
+    const dest = this.instances.contentPath(instId, newRel, !wasDisabled);
+    await ensureDir(path.dirname(dest));
+    await fsp.copyFile(from, dest);
+    if (entry) await this.instances.withIndex(instId, (idx) => { idx.files[newRel] = entry; });
+    const curVersion = before.files[rel]?.meta?.version || before.files[rel]?.versionName || '';
+    await writeJson(path.join(bdir, 'update.json'), { stamp, date: Date.now(), items: [{ title, oldRel: rel, backup, oldEntry: before.files[rel] || null, newRels: [newRel], from: curVersion, to: fromVersion || entry?.meta?.version || entry?.versionName || '' }] });
+    return { restored: 1, backup: stamp };
   }
 
   /** Called when a user supplies a file we couldn't download automatically. */

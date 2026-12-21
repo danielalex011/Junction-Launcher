@@ -13,6 +13,7 @@ const { pickVersion } = require('../sources/choose');
 const { ITEMS } = require('./worldcopy');
 const { LOADER_NAMES } = require('../loaders');
 const fit = require('./fit');
+const { findSibling, isModMenu, hasOwnModList } = require('./siblings');
 
 const TYPES = ['mod', 'resourcepack', 'shader'];
 const ofTemplate = (t) => ({ loaders: [t.loader?.type || 'vanilla'], mcVersions: t.mcVersion ? [t.mcVersion] : [] });
@@ -388,8 +389,11 @@ class Templates {
    *   'skipped'
    * Dependencies the template doesn't have come back as extra 'add' items with `dependency: true` and `neededBy: [mod names]`;
    * a dependency the instance already has counts as satisfied and isn't listed. Optional dependencies are ignored.
-   * A mod from a template saved on another loader is looked up again for this loader (same project only, never a different mod);
-   * when the project has nothing for it the reason reads "Not available for NeoForge ...".
+   * A mod from a template saved on another loader is looked up again for this loader. When its project has nothing there, the
+   * same author's edition for this loader is used if there is one (content/siblings.js: same owner IDs + same name without loader
+   * words + a version): that item is 'add' with the edition's projectId, `editionOf` (the template's project) and a reason
+   * "Uses the NeoForge edition: <name>". Otherwise the reason reads "Not available for NeoForge ...". Mod Menu on Forge/NeoForge
+   * is 'skipped' ("Not needed on NeoForge, it has its own mod list.").
    * The version is chosen like a normal install: best release type first (releases over betas over alphas), then newest.
    * A CurseForge file whose author blocked third-party downloads is still 'add' but flagged `manual`.
    * A mod held back only because of a missing dependency keeps its version and is flagged `forceable`.
@@ -431,6 +435,13 @@ class Templates {
       || (slug && have.slug.get(`${type}:${String(slug).toLowerCase()}`))
       || null);
 
+    const haveFields = (there) => {
+      const inPack = linked && layerOf(there) !== 'mine'; // either linked pack's layer
+      return { status: 'have', have: inPack ? 'pack' : 'instance', reason: inPack ? (layerOf(there) === 'pack2' ? `Already in ${inst.pack2?.name || 'the second pack'}` : 'Already in the pack') : 'Already installed' };
+    };
+    const loaderName = LOADER_NAMES[loaderType] || loaderType;
+    const otherLoader = t.loader?.type !== loaderType;
+
     const items = [];
     const jobs = [];
     const versions = new Map(); // item -> the version picked for it (not sent to the page)
@@ -439,10 +450,7 @@ class Templates {
         const base = { type, source: p.source, projectId: p.projectId, title: p.title, icon: p.icon || null };
         const there = haveOf(type, { source: p.source, projectId: p.projectId, modId: p.modId, title: p.title });
         if (type === 'mod' && loaderType === 'vanilla') items.push({ ...base, status: 'skipped', reason: 'Mods need a mod loader, and this instance is vanilla.' });
-        else if (there) {
-          const inPack = linked && layerOf(there) !== 'mine'; // either linked pack's layer
-          items.push({ ...base, status: 'have', have: inPack ? 'pack' : 'instance', reason: inPack ? (layerOf(there) === 'pack2' ? `Already in ${inst.pack2?.name || 'the second pack'}` : 'Already in the pack') : 'Already installed' });
-        }
+        else if (there) items.push({ ...base, ...haveFields(there) });
         else { const it = { ...base, status: 'unavailable', reason: '', modId: p.modId || null }; items.push(it); jobs.push(it); }
       }
     }
@@ -456,12 +464,30 @@ class Templates {
     await pool(jobs, 6, async (it) => {
       try {
         const v = pickVersion(await this.content.compatibleVersions(it.source, it.projectId, target, it.type), it.type);
-        if (!v) it.reason = noVersion(it.type);
-        else if (!fill(it, v)) it.reason = 'This version has no downloadable file.';
+        if (v) { if (!fill(it, v)) it.reason = 'This version has no downloadable file.'; return; }
+        if (it.type === 'mod' && hasOwnModList(loaderType) && isModMenu(it)) {
+          Object.assign(it, { status: 'skipped', reason: `Not needed on ${loaderName}, it has its own mod list.` });
+          return;
+        }
+        it.reason = noVersion(it.type);
+        // The same author's edition for this loader ("c2me-fabric" -> "c2me-neoforge"), checked by owner IDs, never by name alone.
+        const sib = it.type === 'mod' && otherLoader ? await findSibling(this.content, { source: it.source, projectId: it.projectId }, target) : null;
+        if (!sib) return;
+        const p = sib.project;
+        const there = haveOf('mod', { source: it.source, projectId: String(p.id), title: p.title, slug: p.slug });
+        if (there) { Object.assign(it, haveFields(there)); return; }
+        const editionOf = { source: it.source, projectId: it.projectId, title: it.title };
+        const was = { projectId: it.projectId, icon: it.icon };
+        Object.assign(it, { projectId: String(p.id), icon: it.icon || p.icon || null });
+        if (fill(it, sib.version)) Object.assign(it, { editionOf, edition: { title: p.title, slug: p.slug || null }, reason: `Uses the ${loaderName} edition: ${p.title}` });
+        else Object.assign(it, was);
       } catch (e) {
         it.reason = `Couldn't check right now: ${describeError(e)}`;
       }
     }, { count: false });
+    // A template that has both editions of a mod: keep the one it lists for this loader, not the swapped copy.
+    const listed = new Set(items.filter((i) => i.status === 'add' && !i.editionOf).map((i) => `${i.source}:${i.projectId}`));
+    for (const i of items) if (i.editionOf && i.status === 'add' && listed.has(`${i.source}:${i.projectId}`)) i.status = 'drop';
 
     // Required dependencies of the mods that will be added.
     const byKey = new Map(items.filter((i) => i.projectId != null).map((i) => [`${i.source}:${i.projectId}`, i]));

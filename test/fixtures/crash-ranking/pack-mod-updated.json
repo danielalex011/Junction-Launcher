@@ -1,0 +1,14 @@
+{
+  "about": "A modpack mod changed with a pack update: it can't be sent back to the old version (it follows the pack), only turned off.",
+  "crash": "unknown-watchdog",
+  "installed": [{ "modId": "sodium", "title": "Sodium", "version": "0.6.3", "layer": "pack" }],
+  "lastGood": [{ "modId": "sodium", "title": "Sodium", "version": "0.6.1", "layer": "pack" }],
+  "expect": {
+    "label": "Most likely cause", "text": "Sodium",
+    "change": "This started after you updated Sodium 0.6.1 → 0.6.3.",
+    "suspects": [["sodium", "changed"]],
+    "others": [],
+    "lead": ["retry-off"], "firstLabel": "Disable it and try again",
+    "hunt": false
+  }
+}

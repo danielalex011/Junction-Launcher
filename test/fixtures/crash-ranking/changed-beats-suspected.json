@@ -1,0 +1,14 @@
+{
+  "about": "A mod added since the last good launch (Create) ranks above the crash report's Suspected Mods (Moonlight Library).",
+  "crash": "suspected-mods",
+  "installed": [{ "modId": "moonlight", "title": "Moonlight Library", "version": "1.20-2.16.32" }, { "modId": "create", "title": "Create", "version": "6.0.4" }],
+  "lastGood": [{ "modId": "moonlight", "title": "Moonlight Library", "version": "1.20-2.16.32" }],
+  "expect": {
+    "label": "Most likely cause", "text": "Create",
+    "change": "This started after you added Create 6.0.4.",
+    "suspects": [["create", "changed"], ["moonlight", "suspected"]],
+    "others": ["Moonlight Library"],
+    "lead": ["retry-off"], "firstLabel": "Disable it and try again",
+    "hunt": false
+  }
+}

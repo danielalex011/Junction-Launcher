@@ -27,6 +27,7 @@ class FakeElement extends FakeNode {
     };
   }
   get children() { return this.childNodes.filter((c) => c instanceof FakeElement); }
+  contains(n) { for (let e = n; e; e = e.parentNode) if (e === this) return true; return false; }
   get lastChild() { return this.childNodes.at(-1) || null; }
   get lastElementChild() { return this.children.at(-1) || null; }
   get textContent() { return this.childNodes.map((c) => c.textContent).join(''); }

@@ -1,0 +1,28 @@
+---- Minecraft Crash Report ----
+// Hi. I'm Minecraft, and I'm a crashaholic.
+
+Time: 2026-08-28 16:51:09
+Description: Uploading texture
+
+java.lang.OutOfMemoryError: Out of stack space.
+	at knot//org.lwjgl.system.MemoryStack.nmalloc(MemoryStack.java:321)
+	at knot//org.lwjgl.system.MemoryStack.ncalloc(MemoryStack.java:339)
+	at knot//org.lwjgl.vulkan.VkExtensionProperties.calloc(VkExtensionProperties.java:191)
+	at knot//me.cortex.vulkanite.lib.base.initalizer.VInitializer.getDeviceExtensionsHeap(VInitializer.java:224)
+	at knot//me.cortex.vulkanite.lib.base.initalizer.VInitializer.getDeviceExtensionStrings(VInitializer.java:198)
+	at knot//me.cortex.vulkanite.lib.base.initalizer.VInitializer.createDevice(VInitializer.java:86)
+	at knot//me.cortex.vulkanite.client.Vulkanite.createVulkanContext(Vulkanite.java:125)
+	at knot//me.cortex.vulkanite.client.Vulkanite.<init>(Vulkanite.java:47)
+	at knot//me.cortex.vulkanite.client.Vulkanite.<clinit>(Vulkanite.java:39)
+	at knot//net.minecraft.client.renderer.texture.ReloadableTexture.redirect$iho000$vulkanite$makeReloadableTextureShared(ReloadableTexture.java:1531)
+	at knot//net.minecraft.client.renderer.texture.ReloadableTexture.doLoad(ReloadableTexture.java:41)
+	at knot//net.minecraft.client.renderer.texture.ReloadableTexture.apply(ReloadableTexture.java:34)
+	at knot//net.minecraft.client.renderer.texture.TextureManager.registerAndLoad(TextureManager.java:48)
+	at knot//net.caffeinemc.mods.sodium.client.gui.SodiumConfigBuilder.registerIcon(SodiumConfigBuilder.java:90)
+	at knot//net.minecraft.client.Minecraft.wrapOperation$hcj000$sodium$registerSodiumIcon(Minecraft.java:37175)
+	at knot//net.minecraft.client.Minecraft.<init>(Minecraft.java:739)
+	at knot//net.minecraft.client.main.Main.main(Main.java:278)
+	at net.fabricmc.loader.impl.game.minecraft.MinecraftGameProvider.launch(MinecraftGameProvider.java:514)
+	at net.fabricmc.loader.impl.launch.knot.Knot.launch(Knot.java:72)
+	at net.fabricmc.loader.impl.launch.knot.KnotClient.main(KnotClient.java:23)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(Unknown Source)

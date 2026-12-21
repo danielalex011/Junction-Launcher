@@ -146,6 +146,16 @@ class Modrinth {
     return this.ctx.http.json(`${API}/project/${enc(id)}/members`);
   }
 
+  /**
+   * User IDs of a project's owner (accepted team members with is_owner). From API v3: v2 has no owner flag, and its `role`
+   * is free text (the owner's can read "Member", anyone else's "Owner"). An organization-owned project may have none.
+   */
+  async ownerUserIds(id) {
+    const list = await this.ctx.http.json(`${API_V3}/project/${enc(id)}/members`);
+    if (!Array.isArray(list)) throw new Error('No team list');
+    return list.filter((m) => m?.is_owner === true && m.accepted !== false).map((m) => m.user?.id).filter(Boolean);
+  }
+
   /** The organization that owns a project ({ name, slug, icon_url, ... }), or null. Only on API v3; 404 when there is none. */
   async organization(id) {
     try {

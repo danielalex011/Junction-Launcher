@@ -1,0 +1,30 @@
+---- Minecraft Crash Report ----
+// Surprise! Haha. Well, this is awkward.
+
+Time: 2026-04-28 15:58:32
+Description: Mod loading failures have occurred; consult the issue messages for more details
+
+net.neoforged.neoforge.logging.CrashReportExtender$ModLoadingCrashException: Mod loading has failed
+
+
+A detailed walkthrough of the error, its code path and all known details is as follows:
+---------------------------------------------------------------------------------------
+
+-- Mod loading issue for: disenchanting_table --
+Details:
+	Mod file: /C:/Users/<user>/curseforge/minecraft/Instances/All the Mods 10 - ATM10/mods/disenchanting_table-merged-1.21.1-5.0.2.jar
+	Failure message: Mod disenchanting_table requires monolib 2.1.0 or above
+		Currently, monolib is not installed
+
+	Mod version: 5.0.2
+	Mod issues URL: <No issues URL found>
+	Exception message: <No associated exception found>
+
+-- System Details --
+Details:
+	Minecraft Version: 1.21.1
+	Minecraft Version ID: 1.21.1
+	Operating System: Windows 11 (amd64) version 10.0
+	Java Version: 21.0.9, Eclipse Adoptium
+	Java VM Version: OpenJDK 64-Bit Server VM (mixed mode, sharing), Eclipse Adoptium
+	Memory: 515181432 bytes (491 MiB) / 1442840576 bytes (1376 MiB) up to 8598323200 bytes (8200 MiB)

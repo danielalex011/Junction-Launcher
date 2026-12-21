@@ -36,6 +36,10 @@ const { prepareInstance, launch } = require('../core/minecraft/launch');
 const gclog = require('../core/gclog');
 const { javaMajorFor } = require('../core/minecraft/java');
 const { createHintDetector, attachFiles } = require('../core/minecraft/crashhints');
+const crashfiles = require('../core/minecraft/crashfiles');
+const modchanges = require('../core/minecraft/modchanges');
+const culprit = require('../core/minecraft/culprit');
+const { readJar } = require('../core/content/modreqs');
 const { shortId, sniffImage, safeJoin } = require('../core/util');
 const { loadBuildConfig } = require('../core/build-config');
 const { HttpError, describeError } = require('../core/http');
@@ -254,7 +258,107 @@ function registerIpc() {
   handle('inst:hints', async (id) => lastHints.get(String(id)) || []);
   handle('inst:kill', async (id) => {
     const r = running.get(id);
+    if (r) r.killed = true; // stopped from Junction: not a crash
     if (r?.child) r.child.kill();
+  });
+  // --- the Crash Assistant: the last crash's answer, kept until a later session ends without crashing
+  const instDirOf = (id) => path.dirname(instances.gameDir(String(id)));
+  handle('crash:get', async (id) => crashfiles.loadCrash(instDirOf(id)));
+  handle('crash:dismiss', async (id) => crashfiles.clearCrash(instDirOf(id)));
+  const crashFile = async (id, rel) => { // only files inside the instance's game folder
+    if (typeof rel !== 'string' || !rel) throw new Error('No file to open.');
+    const p = safeJoin(instances.gameDir(String(id)), rel);
+    if (!fs.existsSync(p)) throw new Error(`${rel} isn't there any more. It may have been moved or deleted.`);
+    return p;
+  };
+  handle('crash:openReport', async (id) => {
+    const rec = await crashfiles.loadCrash(instDirOf(id));
+    const rel = rec?.files?.crashReport || rec?.files?.hsErr || rec?.files?.latestLog;
+    if (!rel) throw new Error('This crash left no report. Open the Logs folder instead.');
+    const err = await shell.openPath(await crashFile(id, rel));
+    if (err) throw new Error(err);
+  });
+  handle('crash:openConfig', async (id, rel) => {
+    const p = await crashFile(id, rel);
+    const err = await shell.openPath(p);
+    if (err) shell.showItemInFolder(p); // no program for that file type: show it in its folder
+  });
+  /** The instance's mods with their file paths and sha1 (for the Crash Assistant and the good-launch snapshot). */
+  const modsWithHashes = async (id) => {
+    const items = await instances.listContent(id, 'mod').catch(() => []);
+    const idx = await instances.readIndex(id).catch(() => ({ files: {} }));
+    return items.map((i) => ({ ...i, path: instances.contentPath(id, i.file, i.enabled), sha1: idx.files?.[i.file]?.sha1 || null }));
+  };
+  /** Works out why a session crashed and tells the window. Never throws: the game has already closed. */
+  async function diagnoseCrash(id, inst, { since, output, code, files, playerName, snapshot }) {
+    let rec;
+    try {
+      const mods = await modsWithHashes(id);
+      // What changed since the last session that ended without crashing (null: there was none yet).
+      const good = await modchanges.loadGoodLaunch(instDirOf(id));
+      const changes = good ? modchanges.diffMods(good.mods, snapshot || modchanges.snapshotMods(mods)) : null;
+      rec = await crashfiles.diagnose({
+        gameDir: instances.gameDir(id), since, output, exitCode: code, mods, changes, files, cacheDir: ctx.paths.cache,
+        names: [os.userInfo().username, playerName].filter(Boolean),
+        meta: { instanceName: inst.name, mcVersion: inst.mcVersion, loader: inst.loader?.type && inst.loader.type !== 'vanilla' ? `${LOADER_NAMES[inst.loader.type] || inst.loader.type} ${inst.loader.version || ''}`.trim() : 'vanilla' },
+      });
+    } catch (e) {
+      errorLog?.write('crash', `${inst.name}: the Crash Assistant failed: ${e.message}`);
+      rec = { cause: 'unknown', title: "We couldn't pin down what crashed the game", short: 'cause unknown', explanation: 'Open the crash report or the Logs folder to see what happened.', modIds: [], mods: [], fixes: [], evidenceLines: [], confidence: 'low', at: Date.now(), exitCode: code, files: {}, summary: `Minecraft crashed in ${inst.name} (exit code ${code}).` };
+    }
+    await crashfiles.saveCrash(instDirOf(id), rec).catch(() => {});
+    send('inst:crash', { id, name: inst.name, crash: rec });
+  }
+  // "Go back to <version>": the copy of a mod the last good launch ran with.
+  handle('crash:rollback', async (id, rel, prev) => {
+    if (running.has(id)) throw new Error('Close the game first.');
+    const [file] = relList([rel]);
+    if (!/^mods\/[^/\\]+$/.test(file)) throw new Error('That is not a mod file.');
+    return ctx.tasks.run(`Going back to ${prev?.title || 'the old version'} ${prev?.version || ''}`.trim(), () => content.rollbackMod(id, file, prev), { instanceId: id, kind: 'update', icon: 'mod' });
+  });
+  // --- Find the culprit: turn half the mods off at a time until one is left (core/minecraft/culprit.js)
+  const huntSetup = async (id) => {
+    const inst = await instances.get(id);
+    const items = (await instances.listContent(id, 'mod')).filter((m) => m.enabled);
+    const files = items.map((m) => { let jar = null; try { jar = readJar(instances.contentPath(id, m.file, true)); } catch { jar = null; } return { rel: m.file, jar }; });
+    const libraries = culprit.librariesOf(files, { loader: inst.loader?.type, mcVersion: inst.mcVersion, loaderVersion: inst.loader?.version });
+    return culprit.startHunt({ mods: items, libraries });
+  };
+  const huntToggles = async (id, before, after) => {
+    const { turnOn, turnOff } = culprit.togglesBetween(before, after);
+    if (turnOn.length) await content.setEnabledMany(id, turnOn, true);
+    if (turnOff.length) await content.setEnabledMany(id, turnOff, false);
+  };
+  handle('hunt:get', async (id) => culprit.loadHunt(instDirOf(id)));
+  handle('hunt:preview', async (id) => {
+    const inst = await instances.get(id);
+    const s = await huntSetup(id);
+    return { total: s.total, libraries: s.libraries, packMods: s.packMods, rounds: s.rounds, packName: inst.pack?.name || null };
+  });
+  handle('hunt:start', async (id) => {
+    if (running.has(id)) throw new Error('Close the game first.');
+    if (await culprit.loadHunt(instDirOf(id))) throw new Error('A test is already running for this instance.');
+    const s = await huntSetup(id);
+    await huntToggles(id, null, s);
+    await culprit.saveHunt(instDirOf(id), s);
+    return s;
+  });
+  handle('hunt:answer', async (id, crashed) => {
+    if (running.has(id)) throw new Error('Close the game first.');
+    const s = await culprit.loadHunt(instDirOf(id));
+    if (!s) throw new Error('There is no test running for this instance.');
+    const next = culprit.answerHunt(s, Boolean(crashed));
+    await huntToggles(id, s, next);
+    await culprit.saveHunt(instDirOf(id), next);
+    return next;
+  });
+  handle('hunt:stop', async (id) => {
+    if (running.has(id)) throw new Error('Close the game first.');
+    const s = await culprit.loadHunt(instDirOf(id));
+    const back = culprit.restoreList(s);
+    if (back.length) await content.setEnabledMany(id, back, true);
+    await culprit.clearHunt(instDirOf(id));
+    return { restored: back.length };
   });
   // --- memory recommendations (per instance), the pre-launch range check and the Java version presets need
   const memoryInfo = async (inst) => {
@@ -324,6 +428,9 @@ function registerIpc() {
         if (gcArgs.length) await gclog.clearGcLog(gameDir);
       } catch (e) { gcArgs = []; gcOff = `could not be set up: ${e.message}`; }
       memLog?.write('memory', gcArgs.length ? `${inst.name}: launch with GC logging (Java ${javaMajor}): ${gcArgs.join(' ')}` : `${inst.name}: launch without GC logging: ${gcOff}`);
+      // The mods this session runs with: kept as the last good launch if it ends without crashing (not during a culprit hunt).
+      entry.snapshot = modchanges.snapshotMods(await modsWithHashes(id));
+      const sessionStart = Date.now(); // files written from now on belong to this session
       let pending = [];
       let flushTimer = null;
       const flush = () => { flushTimer = null; if (pending.length) { send('inst:log', { id, lines: pending }); pending = []; } };
@@ -363,6 +470,22 @@ function registerIpc() {
           if (cur) await instances.update(id, { playtimeMs: (cur.playtimeMs || 0) + playedMs, ...(memSessions ? { memSessions } : {}) });
           else if (memSessions) memLog?.write('memory', `${inst.name}: the instance is gone, session not saved`);
           send('inst:state', { id, state: null, exit: { code, crashReport } });
+          try { // the Crash Assistant: a crash gets a plain-words answer; a clean session clears the last one
+            const files = await crashfiles.findCrashFiles(gameDir, sessionStart);
+            const crashed = crashfiles.sessionCrashed({ code, killed: entry.killed, files });
+            const hunt = await culprit.loadHunt(instDirOf(id)).catch(() => null);
+            if (hunt && hunt.phase !== 'done') { // a culprit-hunt test: ask "Did it crash?", keep the original crash card
+              hunt.lastExit = { crashed, killed: Boolean(entry.killed), at: Date.now() };
+              await culprit.saveHunt(instDirOf(id), hunt);
+              send('inst:hunt', { id, name: inst.name, hunt });
+            } else if (crashed) {
+              diagnoseCrash(id, cur || inst, { since: sessionStart, output: entry.log, code, files, playerName: creds.name, snapshot: entry.snapshot });
+            } else if (!entry.killed) {
+              await crashfiles.clearCrash(instDirOf(id));
+              await modchanges.saveGoodLaunch(instDirOf(id), entry.snapshot).catch(() => {});
+              send('inst:crash', { id, name: inst.name, crash: null });
+            }
+          } catch { /* the game has closed; nothing more to do */ }
           if (!win || win.isDestroyed()) {
             if (running.size === 0) app.quit(); // window was closed while playing
           } else if (entry.windowMode === 'hide' && !win.isVisible()) {
@@ -1019,6 +1142,7 @@ function registerIpc() {
     const inst = await instances.get(id);
     return ctx.tasks.run(`Working out a fix for ${inst.name}`, (t) => depfix.plan(id, { report: t.update }), { instanceId: id, kind: 'other', icon: 'mod' });
   });
+  handle('deps:misfits', async (id) => depfix.misfits(id)); // jars made for another loader (the Mods list flags them)
   handle('deps:accept', async (id, keys) => depfix.accept(id, strings(keys)));
   handle('deps:forget', async (id, keys) => depfix.forget(id, Array.isArray(keys) ? strings(keys) : null));
   handle('deps:leave', async (id, token, leave) => depfix.leave(id, { token: String(token), leave: strings(leave) }));

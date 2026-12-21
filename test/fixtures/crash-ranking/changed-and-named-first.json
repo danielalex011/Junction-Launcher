@@ -1,0 +1,14 @@
+{
+  "about": "Two mods changed; the one the stack trace also names (The Twilight Forest, added) ranks above the one that only changed (JEI, updated), which is listed as another suspect.",
+  "crash": "neoforge-stack-trace",
+  "installed": [{ "modId": "jei", "title": "JEI", "version": "19.21.0" }, { "modId": "twilightforest", "title": "The Twilight Forest", "version": "4.8.3345" }],
+  "lastGood": [{ "modId": "jei", "title": "JEI", "version": "19.20.0" }],
+  "expect": {
+    "label": "Most likely cause", "text": "The Twilight Forest",
+    "change": "This started after you added The Twilight Forest 4.8.3345.",
+    "suspects": [["twilightforest", "changed-named"], ["jei", "changed"]],
+    "others": ["JEI"],
+    "lead": ["retry-off"], "firstLabel": "Disable it and try again",
+    "hunt": false
+  }
+}

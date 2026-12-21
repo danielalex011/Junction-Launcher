@@ -101,7 +101,18 @@ async function renderContentTab(inst, type, root, token) {
   const updateBtn = h('button', { class: 'btn', type: 'button' }, icon('refresh'), 'Check for updates');
   const updateAllBtn = h('button', { class: 'btn primary', type: 'button', style: { display: 'none' } }, icon('arrowUp'), 'Update all');
   const notices = h('div');
-  const relist = async () => { items = await call('content:list', inst.id, type); renderList(); };
+  // Jars made for another loader (a NeoForge jar in a Fabric instance): the loader skips them without an error.
+  let misfits = new Map(); // file -> { loaders, text }
+  const loadMisfits = async () => {
+    if (type !== 'mod') return;
+    try { misfits = new Map((await call('deps:misfits', inst.id)).map((m) => [m.file, m])); } catch { misfits = new Map(); }
+    if (!stale(token)) renderList();
+  };
+  // A jar the loader skips is no duplicate of the one it does load (same mod id, other loader).
+  const isDup = (it) => Boolean(it.duplicateOf) && !misfits.has(it.file) && ![...misfits.keys()].some((f) => f.split('/').pop() === it.duplicateOf);
+  const misfitBadge = (it) => (it.enabled && misfits.has(it.file)
+    ? h('span', { class: 'badge warn plain', style: { marginLeft: '8px' }, title: misfits.get(it.file).text }, misfits.get(it.file).text.replace(/,.*$/, '')) : null);
+  const relist = async () => { items = await call('content:list', inst.id, type); renderList(); loadMisfits(); };
   const pageOf = (it) => openModPage(inst, it, type, relist);
   // The name and the icon open the mod's page; the checkbox, switch and ⋯ keep their own jobs.
   const pageLink = (it, el) => h('span', { class: 'mod-link', role: 'button', tabindex: 0, title: `Open ${it.title}'s page`, onclick: () => pageOf(it), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pageOf(it); } } }, el);
@@ -290,6 +301,28 @@ async function renderContentTab(inst, type, root, token) {
     toast(`Copied ${r.count} ${noun(r.count)} as a Markdown list`, 'good');
   };
   const sendSelected = async () => { await sendToInstanceDialog(inst, selectedItems().map((i) => i.file), type); };
+  /** "Made for NeoForge, Fabric won't load it", with Turn off and Remove (Remove only for files that aren't a pack's). */
+  const misfitNotice = (wrong) => {
+    const one = wrong.length === 1;
+    const files = wrong.map((i) => i.file);
+    const loaderName = LOADER[inst.loader?.type] || 'the loader';
+    const after = async (msg) => { toast(msg, 'good'); await relist(); };
+    return h('div', { class: 'notice warn misfit-notice' }, icon('alert'), h('div', { class: 'grow' },
+      h('div', null, one ? `${wrong[0].title}: ${misfits.get(wrong[0].file).text}.` : `${wrong.length} mods are made for another loader, so ${loaderName} won't load them.`),
+      one ? h('div', { class: 'hint' }, `${wrong[0].fileName} does nothing here. Turn it off or remove it, and get the ${loaderName} version from its page if there is one.`)
+        : h('div', { class: 'hint' }, wrong.map((i) => `${i.title} (${misfits.get(i.file).text.replace(/,.*$/, '')})`).join(' · '))),
+      h('button', { class: 'btn sm', type: 'button', onclick: () => act(async () => {
+        await call('content:toggleMany', inst.id, files, false);
+        await after(one ? `${wrong[0].title} is turned off` : `${wrong.length} mods are turned off`);
+      }) }, icon('power', 14), 'Turn off'),
+      wrong.some(isLocked) ? null : h('button', { class: 'btn sm', type: 'button', onclick: () => act(async () => {
+        const ok = await confirmDialog(one ? `Remove ${wrong[0].title}?` : `Remove ${wrong.length} mods?`,
+          `This deletes ${wrong.map((i) => i.fileName).join(', ')} from ${inst.name}. This can't be undone.`, 'Remove', true);
+        if (!ok) return;
+        await call('content:remove', inst.id, files);
+        await after(one ? `${wrong[0].title} is removed` : `${wrong.length} mods are removed`);
+      }) }, icon('trash', 14), 'Remove'));
+  };
   const removeSelected = async () => {
     const sel = selectedItems();
     const ok = await confirmDialog(`Remove ${sel.length} ${noun(sel.length)}?`,
@@ -323,7 +356,7 @@ async function renderContentTab(inst, type, root, token) {
       entry('All disabled', (i) => !i.enabled, 'x'),
       { ...entry('All with updates', (i) => updates.has(i.file), 'arrowUp', { needsCheck: true, count: checked }), label: `All with updates${checked ? ` (${updates.size})` : ' (checks first)'}` },
       entry('All not linked to Modrinth or CurseForge', (i) => i.source === 'local', 'info'),
-      ...(type === 'mod' ? [entry('All duplicates', (i) => Boolean(i.duplicateOf), 'alert')] : []),
+      ...(type === 'mod' ? [entry('All duplicates', isDup, 'alert')] : []),
       '-',
       entry('All from Modrinth', (i) => i.source === 'modrinth', 'check'),
       entry('All from CurseForge', (i) => i.source === 'curseforge', 'check'),
@@ -348,10 +381,12 @@ async function renderContentTab(inst, type, root, token) {
         return h('button', { type: 'button', class: `chip ${origin === key ? 'on' : ''}`, onclick: () => { origin = key; renderList(); } }, label, h('span', { class: 'count' }, String(n)));
       }));
     }
-    const dups = items.filter((i) => i.duplicateOf);
+    const dups = items.filter(isDup);
+    const wrong = items.filter((i) => i.enabled && misfits.has(i.file));
     // On a linked pack only your additions count: the pack's files are never updated one by one.
     const unknown = items.filter((i) => i.source === 'local' && !(linked && layerOf(i) !== 'mine'));
     notices.replaceChildren(
+      wrong.length ? misfitNotice(wrong) : null,
       dups.length ? h('div', { class: 'notice warn' }, icon('alert'), h('div', null,
         h('div', null, `${dups.length} duplicate mod${dups.length > 1 ? 's' : ''} found (the same mod installed twice, e.g. from both Modrinth and CurseForge). Minecraft will refuse to start like this.`),
         h('div', { class: 'hint' }, dups.map((d) => `${d.fileName} ↔ ${d.duplicateOf}`).join(' · ')))) : null,
@@ -399,7 +434,8 @@ async function renderContentTab(inst, type, root, token) {
         h('div', { class: 'i-main', style: { minWidth: 0 } },
           h('div', { class: 'i-title ellipsis', title: it.title }, pageLink(it, it.title),
             it.clientOnly ? h('span', { class: 'badge client plain', style: { marginLeft: '8px' }, title: "Client-only: it's not needed on a server" }, 'Client') : null,
-            it.duplicateOf ? h('span', { class: 'badge warn plain', style: { marginLeft: '8px' } }, 'Duplicate') : null,
+            isDup(it) ? h('span', { class: 'badge warn plain', style: { marginLeft: '8px' } }, 'Duplicate') : null,
+            misfitBadge(it),
             removedBadge(it),
             it.pinned ? h('span', { class: 'badge plain', style: { marginLeft: '8px' }, title: 'Pinned: skipped by updates' }, 'Pinned') : null),
           h('div', { class: 'i-file ellipsis', title: it.fileName }, it.fileName)),
@@ -498,7 +534,8 @@ async function renderContentTab(inst, type, root, token) {
       h('div', { class: 'i-main', style: { minWidth: 0 } },
         h('div', { class: 'i-title ellipsis', title: it.title }, pageLink(it, it.title),
           it.packChanged ? h('span', { class: 'badge warn plain', style: { marginLeft: '8px' }, title: "This isn't the file the pack ships. Restore it from the lock menu." }, 'Changed') : null,
-          it.duplicateOf ? h('span', { class: 'badge warn plain', style: { marginLeft: '8px' } }, 'Duplicate') : null,
+          isDup(it) ? h('span', { class: 'badge warn plain', style: { marginLeft: '8px' } }, 'Duplicate') : null,
+          misfitBadge(it),
           removedBadge(it),
           it.pinned && !locked ? h('span', { class: 'badge plain', style: { marginLeft: '8px' }, title: 'Pinned: skipped by updates' }, 'Pinned') : null),
         h('div', { class: 'i-file ellipsis', title: it.fileName }, it.fileName)),
@@ -566,6 +603,7 @@ async function renderContentTab(inst, type, root, token) {
   const pack2Slot = linked && type === 'mod' && !pack2Name ? convertBanner(inst, refresh) : null;
   root.replaceChildren(toolbar, linked ? chips : null, pack2Slot, notices, listBox, bar);
   renderList();
+  loadMisfits();
   if (pack2Name && type === 'mod') {
     call('pack2:summary', inst.id).then((s) => {
       if (stale(token) || !document.body.contains(listBox) || !s) return;

@@ -1,0 +1,14 @@
+{
+  "about": "A good launch with the very same mods, and no rule: still Find the culprit.",
+  "crash": "unknown-watchdog",
+  "installed": [{ "modId": "sodium", "title": "Sodium", "version": "0.6.3" }],
+  "lastGood": [{ "modId": "sodium", "title": "Sodium", "version": "0.6.3" }],
+  "expect": {
+    "label": "Cause", "text": "Not found in the logs",
+    "change": "",
+    "suspects": [],
+    "others": [],
+    "lead": ["hunt"], "firstLabel": "Find the culprit",
+    "hunt": true
+  }
+}

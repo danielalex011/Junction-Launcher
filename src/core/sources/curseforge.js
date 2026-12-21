@@ -52,6 +52,7 @@ function normalizeMod(m) {
     license: m.licenseType || null,
     gallery: (m.screenshots || []).map((s) => ({ url: s.thumbnailUrl || s.url, full: s.url, title: s.title || null, description: s.description || null })),
     authors: (m.authors || []).map((a) => a.name).filter(Boolean),
+    authorIds: (m.authors || []).map((a) => a?.id).filter((x) => x != null), // stable, unlike names; the first is the project's owner (content/siblings.js)
     authorList: (m.authors || []).filter((a) => a?.name).map((a) => ({ name: a.name, url: a.url || null, avatar: a.avatarUrl || null })),
   };
 }

@@ -11,10 +11,37 @@ function modAdvice(texts) {
   return h('details', { class: 'rv-group' }, h('summary', null, 'These start, but a mod advises against the pairing', h('span', { class: 'count' }, String(texts.length))), modLines(texts, 40));
 }
 
+/** texts: lines, or a missing mod from problemGroups() (one line, the mods that need it folded under it). */
 function modLines(texts, open = 12) {
-  const rows = h('ul', { class: 'modfix-lines' }, texts.slice(0, open).map((t) => h('li', null, t)));
+  const line = (t) => (typeof t === 'string' ? h('li', null, t) : missingLine(t));
+  const rows = h('ul', { class: 'modfix-lines' }, texts.slice(0, open).map(line));
   if (texts.length <= open) return rows;
-  return h('div', null, rows, h('details', null, h('summary', null, `${texts.length - open} more`), h('ul', { class: 'modfix-lines' }, texts.slice(open).map((t) => h('li', null, t)))));
+  return h('div', null, rows, h('details', null, h('summary', null, `${texts.length - open} more`), h('ul', { class: 'modfix-lines' }, texts.slice(open).map(line))));
+}
+
+/**
+ * Loader problems for a list: one entry per missing mod ({ id, name, off, by: [names] }) instead of one line per mod that
+ * needs it (thirteen "… needs Fabric API" lines become "Fabric API is missing. 13 mods need it."); other problems stay text.
+ */
+function problemGroups(problems) {
+  const out = [];
+  const groups = new Map();
+  for (const p of problems || []) {
+    if (!p.missing) { out.push(p.text); continue; }
+    let g = groups.get(p.missing.id);
+    if (!g) { g = { id: p.missing.id, name: p.missing.name, off: p.missing.off, by: [], texts: [] }; groups.set(p.missing.id, g); out.push(g); }
+    if (p.by && !g.by.includes(p.by)) g.by.push(p.by);
+    g.texts.push(p.text);
+  }
+  // A missing mod only one mod needs keeps the loader's own sentence (it says which version).
+  return out.map((x) => (typeof x !== 'string' && x.by.length <= 1 ? x.texts[0] : x));
+}
+
+function missingLine(g) {
+  const n = g.by.length;
+  return h('li', { class: 'modfix-missing' },
+    `${g.name} is ${g.off ? 'turned off' : 'missing'}. ${n} mods need it.`,
+    h('details', null, h('summary', null, 'Which mods'), h('div', { class: 'muted small' }, g.by.join(', '))));
 }
 
 /** The warnings "Start anyway" hasn't been pressed for yet. */
@@ -65,7 +92,7 @@ async function modsCheckBeforePlay(inst) {
       title: sure ? 'These mods won’t start together' : 'These mods may crash the game',
       body: [
         h('p', { style: { margin: 0, lineHeight: 1.5 } }, sure ? `Minecraft would stop with an error. This is what’s wrong in ${inst.name}:` : `Junction found this in ${inst.name}:`),
-        modLines((sure ? r.problems : risks).map((p) => p.text)),
+        modLines(sure ? problemGroups(r.problems) : risks.map((p) => p.text)),
         sure && risks.length ? h('div', null, h('b', null, 'Also likely to cause trouble'), modLines(risks.map((p) => p.text), 6)) : null,
         h('div', { class: 'hint' }, `“Fix…” looks for versions that fit and shows you every change before making it.${risks.length ? ' After “Start anyway”, Junction doesn’t ask about these warnings again until those mods change.' : ''}`),
       ],

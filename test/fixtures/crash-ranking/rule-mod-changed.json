@@ -1,0 +1,14 @@
+{
+  "about": "The mod the rule names was also updated: the verdict says so and offers Go back first; Disable it and try again replaces the plain Turn off button.",
+  "crash": "mixin-injection-report",
+  "installed": [{ "modId": "voxy", "title": "Voxy", "version": "0.2.2" }, { "modId": "sodium", "title": "Sodium", "version": "0.6.1" }],
+  "lastGood": [{ "modId": "voxy", "title": "Voxy", "version": "0.2.1" }, { "modId": "sodium", "title": "Sodium", "version": "0.6.1" }],
+  "expect": {
+    "label": "Cause", "text": "Voxy",
+    "change": "This started after you updated Voxy 0.2.1 → 0.2.2.",
+    "suspects": [["voxy", "rule"], ["sodium", "trace"]],
+    "others": [],
+    "lead": ["rollback", "retry-off", "page"], "firstLabel": "Go back to 0.2.1",
+    "hunt": false
+  }
+}

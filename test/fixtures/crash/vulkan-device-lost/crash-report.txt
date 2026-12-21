@@ -1,0 +1,22 @@
+---- Minecraft Crash Report ----
+// Uh... Did I do that?
+
+Time: 2026-06-20 11:53:41
+Description: Render Frame
+
+com.mojang.blaze3d.GpuDeviceLossException: VK_ERROR_DEVICE_LOST: Failed to wait for semaphore
+Queue 0x292d8dd14d0
+
+	at knot//com.mojang.blaze3d.vulkan.VulkanUtils.crashIfFailure(VulkanUtils.java:30)
+	at knot//com.mojang.blaze3d.vulkan.VulkanCommandEncoder.awaitSubmitCompletion(VulkanCommandEncoder.java:564)
+	at knot//com.mojang.blaze3d.vulkan.VulkanCommandEncoder$1.awaitCompletion(VulkanCommandEncoder.java:582)
+	at knot//net.minecraft.client.renderer.StagedVertexBuffer$GpuBufferPool$PendingRecycle.tryRecycle(StagedVertexBuffer.java:318)
+	at knot//net.minecraft.client.renderer.StagedVertexBuffer$GpuBufferPool.lambda$tryRecycleBuffers$0(StagedVertexBuffer.java:252)
+	at java.base/java.util.ArrayList.removeIf(Unknown Source)
+	at java.base/java.util.ArrayList.removeIf(Unknown Source)
+	at knot//net.minecraft.client.renderer.StagedVertexBuffer$GpuBufferPool.tryRecycleBuffers(StagedVertexBuffer.java:251)
+	at knot//net.minecraft.client.renderer.StagedVertexBuffer$GpuBufferPool.acquire(StagedVertexBuffer.java:262)
+	at knot//net.minecraft.client.renderer.StagedVertexBuffer.upload(StagedVertexBuffer.java:129)
+	at knot//net.minecraft.client.gui.render.GuiRenderer.render(GuiRenderer.java:143)
+	at knot//net.minecraft.client.renderer.GameRenderer.render(GameRenderer.java:450)
+	at knot//net.minecraft.client.Minecraft.renderFrame(Minecraft.java:1374)

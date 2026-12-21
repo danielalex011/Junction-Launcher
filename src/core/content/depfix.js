@@ -12,7 +12,9 @@
 const fsp = require('fs').promises;
 const path = require('path');
 const { layerOf, isLinkedPack, hasSecondPack } = require('../instances');
-const { readJar, modsFor, checkMods, discouraged, problemText, tooOld, mavenCompare } = require('./modreqs');
+const { readJar, modsFor, checkMods, discouraged, problemText, tooOld, mavenCompare, jarMisfit, CONNECTOR_IDS } = require('./modreqs');
+const { foldModId, modName } = require('./modnames');
+const { LOADER_NAMES } = require('../loaders');
 const { readModMetadata } = require('./metadata');
 const { CodeReader, symbolName, stamp } = require('./codecheck');
 const { packFileOf, fileStem } = require('./packlink');
@@ -34,6 +36,20 @@ const sha = (s) => String(s || '').toLowerCase();
 const envOf = (inst) => ({ loader: inst.loader?.type || 'vanilla', loaderVersion: inst.loader?.version || null, mcVersion: inst.mcVersion });
 const problemKey = (p) => (p.kind === 'duplicate' ? `duplicate:${p.modId}` : `${p.kind}:${p.by.modId}:${p.modId}`);
 const fileName = (rel) => String(rel).replace(/^mods\//, '');
+
+/**
+ * A loader problem as people read it: names, not IDs ("Fabric API", with Fabric API's modules folded in). A missing mod also
+ * carries `missing: { id, name, off }` (off: it is there but switched off) and `by` (who needs it), so lists can group them.
+ * names: the instance's mods, switched off ones too ([{ modId, title, enabled }]).
+ */
+function shownProblem(p, names = []) {
+  if (p.kind !== 'missing' || p.dep?.any) return { kind: p.kind, text: problemText(p) };
+  const id = foldModId(p.modId);
+  const name = modName(id, { mods: names });
+  const off = names.some((m) => m.modId && foldModId(m.modId) === id && m.enabled === false);
+  return { kind: p.kind, text: problemText({ ...p, modId: name }), missing: { id, name, off }, by: p.by?.name || null };
+}
+const anyProvides = (jar, ids) => Boolean(jar) && Object.values(jar).some((list) => Array.isArray(list) && list.some((m) => (m?.modId && ids.includes(m.modId)) || (m && !m.modId && anyProvides(m, ids))));
 
 class DepFix {
   constructor(ctx, instances, content, sources, packlink) {
@@ -77,6 +93,33 @@ class DepFix {
     return files;
   }
 
+  /** The instance's mods, switched off ones too, for naming what is missing. */
+  async modNames(instId) {
+    return (await this.instances.listContent(instId, 'mod').catch(() => [])).map((m) => ({ modId: m.modId, title: m.title, enabled: m.enabled }));
+  }
+
+  /**
+   * Switched-on jars the instance's loader will never load because they are made for another one (a NeoForge jar in a
+   * Fabric instance: Fabric skips it with only "Found 1 non-fabric mod" in the log). Same rule as Send to instance
+   * (modreqs.jarMisfit), so a jar for several loaders, or a Fabric jar with Sinytra Connector on NeoForge, isn't flagged.
+   * Returns [{ file: rel, loaders: ['neoforge'], text: 'Made for NeoForge, Fabric won't load it' }].
+   */
+  async misfits(instId) {
+    const inst = await this.instances.get(instId);
+    const env = envOf(inst);
+    if (env.loader === 'vanilla') return [];
+    const files = await this.scan(instId);
+    const connector = files.some((f) => anyProvides(f.jar, CONNECTOR_IDS) || /^mods\/connector-\d/i.test(f.rel));
+    const name = (l) => LOADER_NAMES[l] || l;
+    const out = [];
+    for (const f of files) {
+      const m = jarMisfit(f.jar, env, { connector });
+      if (m?.kind !== 'loader') continue;
+      out.push({ file: f.rel, loaders: m.loaders, text: `Made for ${m.loaders.map(name).join(' / ')}, ${name(env.loader)} won't load it` });
+    }
+    return out;
+  }
+
   /**
    * What would stop the game from starting (problems), what may make it crash later (risks), and what mods merely advise
    * against. Returns { problems: [{ kind, text }], risks: [{ key, kind: 'code', text, accepted }], advice: [text],
@@ -88,13 +131,14 @@ class DepFix {
     if (env.loader === 'vanilla') return { problems: [], risks: [], advice: [], remembered: [] };
     const files = await this.scan(instId);
     const problems = checkMods(files, env);
+    const names = problems.some((p) => p.kind === 'missing') ? await this.modNames(instId) : [];
     const code = await this.rememberedCode(inst, env, files);
     const remembered = await this.standingChoices(instId, code);
     // What a loader problem is already about isn't said a second time: the version that solves it brings the code with it.
     const said = (r) => problems.some((p) => p.by?.rel === r.from && p.have?.rel === r.to);
     const accepted = new Set(remembered.map((c) => c.key));
     return {
-      problems: problems.map((p) => ({ kind: p.kind, text: problemText(p) })),
+      problems: problems.map((p) => shownProblem(p, names)),
       risks: code.filter((r) => !said(r)).map((r) => ({ key: r.key, kind: r.kind, text: r.text, accepted: accepted.has(r.key) })),
       advice: discouraged(files, env).map(problemText),
       remembered,
@@ -747,6 +791,8 @@ class DepFix {
     const original = new Map(files.map((f) => [f.rel, f.jar]));
     run.shown = (rel) => (original.get(rel) && modsFor(original.get(rel), env)?.[0]?.version) || entries[rel]?.versionName || fileName(rel);
     const problems = checkMods(run.files(), env);
+    const names = problems.length ? await this.modNames(instId) : [];
+    const said = (p) => shownProblem(p, names).text;
     const choices = [];
     if (env.loader !== 'vanilla') {
       report(0.1, 'Reading what the mods use of each other');
@@ -762,7 +808,7 @@ class DepFix {
         if (p.kind === 'incompatible') rels = [p.by.rel, p.have.rel];
         else if (p.kind === 'duplicate') rels = p.rels;
         else rels = [p.by.rel];
-        const text = problemText(p);
+        const text = said(p);
         const same = choices.find((c) => c.options.map((o) => o.rel).sort().join('|') === [...rels].sort().join('|'));
         if (same) { if (!same.texts.includes(text)) same.texts.push(text); continue; }
         choices.push({ id: problemKey(p), kind: p.kind === 'incompatible' || p.kind === 'duplicate' ? p.kind : 'unsolved', texts: [text], options: rels.map((r) => this.option(run, r)), uses: [] });
@@ -775,14 +821,14 @@ class DepFix {
     run.code = null; // what was read from the jars is large, and applying doesn't need it
     run.original = null;
     // What was wrong before: after Fix, what is wrong that wasn't is told apart.
-    const before = [...problems.map(problemText), ...now.risks.map((r) => r.text)];
+    const before = [...problems.map(said), ...now.risks.map((r) => r.text)]; // the same words check() uses, so apply can compare
     this.plans.set(instId, { token, run, choices, uses, before, signature: signatureOf(files) });
     const layerName = (rel) => { const l = layerOf(entries[rel]); return l === 'pack' ? inst.pack?.name : l === 'pack2' ? inst.pack2?.name : null; };
     const shown = (c) => ({ title: c.title, add: !c.rel, from: c.from, to: c.to, via: c.c.via, beta: c.c.releaseType && c.c.releaseType !== 'release' ? c.c.releaseType : null, pack: c.rel ? layerName(c.rel) : null, file: fileName(c.newRel), why: c.why, swap: c.swap?.pack || null,
       ...(c.swap ? { fixes: c.fixes, breaks: c.breaks, also: (c.also || []).map((a) => ({ title: a.title, from: a.from, to: a.to })) } : {}) });
     const kept = new Set(now.remembered.map((r) => r.key));
     return {
-      token, name: inst.name, problems: problems.map(problemText), risks: now.risks.filter((r) => !r.accepted).map((r) => r.text), remembered: now.remembered, warnings: [...run.warnings], advice: discouraged(run.files(), env).map(problemText),
+      token, name: inst.name, problems: problems.map(said), risks: now.risks.filter((r) => !r.accepted).map((r) => r.text), remembered: now.remembered, warnings: [...run.warnings], advice: discouraged(run.files(), env).map(problemText),
       choices: choices.map((c) => ({ ...c, left: Boolean(c.keys?.every((k) => kept.has(k))), uses: c.uses.map((u, i) => ({ id: `${c.id}#${i}`, ...shown(u) })) })),
       changes: run.changes.map(shown),
       manual: run.manual.map((m) => ({ title: m.title, to: m.c.versionName || m.c.filename, via: m.c.via, why: m.why })),

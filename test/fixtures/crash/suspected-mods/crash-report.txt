@@ -1,0 +1,36 @@
+---- Minecraft Crash Report ----
+
+// Hi. I'm Connector, and I'm a crashaholic
+=========================
+SINYTRA CONNECTOR IS PRESENT!
+Please verify issues are not caused by Connector before reporting them to mod authors.
+If you're unsure, file a report on Connector's issue tracker found at https://github.com/Sinytra/Connector/issues.
+=========================
+
+// Embeddium instance tainted by mods: [sodiumoptionsapi, oculus]
+// Please do not reach out for Embeddium support without removing these mods first.
+// -------
+// Uh... Did I do that?
+
+Time: 2026-05-21 23:50:26
+Description: Initializing game
+
+java.lang.NullPointerException: Initializing game
+	at java.util.concurrent.ConcurrentHashMap.putVal(Unknown Source) ~[?:?] {re:mixin}
+	at java.util.concurrent.ConcurrentHashMap.put(Unknown Source) ~[?:?] {re:mixin}
+	at org.betterx.bclib.client.models.CustomModelBakery.addItemModel(CustomModelBakery.java:109) ~[bclib-3.0.14_mapped_srg_1.20.1.jar%231690!/:?] {re:classloading,re:mixin}
+	at org.betterx.bclib.client.models.CustomModelBakery.lambda$loadCustomModels$1(CustomModelBakery.java:52) ~[bclib-3.0.14_mapped_srg_1.20.1.jar%231690!/:?] {re:classloading,re:mixin}
+	at java.util.stream.ForEachOps$ForEachOp$OfRef.accept(Unknown Source) ~[?:?] {}
+	at java.util.stream.ReferencePipeline$2$1.accept(Unknown Source) ~[?:?] {}
+	at java.util.Spliterators$ArraySpliterator.forEachRemaining(Unknown Source) ~[?:?] {}
+	at java.util.stream.AbstractPipeline.copyInto(Unknown Source) ~[?:?] {}
+	at java.util.stream.ForEachOps$ForEachTask.compute(Unknown Source) ~[?:?] {}
+	at java.util.concurrent.CountedCompleter.exec(Unknown Source) ~[?:?] {}
+	at java.util.concurrent.ForkJoinTask.doExec(Unknown Source) ~[?:?] {}
+	at java.util.concurrent.ForkJoinTask.invoke(Unknown Source) ~[?:?] {}
+[...]
+Suspected Mods:
+	Moonlight Library (moonlight), Version: 1.20-2.16.32
+		Issue tracker URL: https://github.com/MehVahdJukaar/Moonlight/issues
+		Mixin class: net.mehvahdjukaar.moonlight.core.mixins.ReloadableClientResourcesMixin
+		Target: net.minecraft.server.packs.resources.ReloadableResourceManager

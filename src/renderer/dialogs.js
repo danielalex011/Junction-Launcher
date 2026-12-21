@@ -2,9 +2,11 @@
 // Toasts, modals and menus, plus the new-instance, export and blocked-download dialogs. Plain script: shares one global scope with the other src/renderer files (load order is in index.html).
 
 // ---------------------------------------------------------------- toasts, modals, menus
-function toast(msg, type = 'info', ms = 4500) {
+/** action: { label, onClick } adds one button (the toast closes when it's pressed). */
+function toast(msg, type = 'info', ms = 4500, action = null) {
   if (type === 'error' && msg === 'Cancelled') return; // the user stopped it themselves; the Activity panel already says so
-  const t = h('div', { class: `toast ${type}` }, msg);
+  const t = h('div', { class: `toast ${type}${action ? ' has-action' : ''}` }, h('span', null, msg),
+    action ? h('button', { class: 'btn sm', type: 'button', onclick: () => { t.remove(); action.onClick(); } }, action.label) : null);
   $('#toasts').append(t);
   setTimeout(() => t.remove(), type === 'error' ? Math.max(ms, 8000) : ms);
 }

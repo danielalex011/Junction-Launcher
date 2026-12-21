@@ -1,0 +1,14 @@
+{
+  "about": "Nothing in the logs explains the crash, but Sodium was updated since the last good launch: it is the most likely cause, with Go back and Disable it and try again.",
+  "crash": "unknown-watchdog",
+  "installed": [{ "modId": "sodium", "title": "Sodium", "version": "0.6.3" }, { "modId": "lithium", "title": "Lithium", "version": "0.14.0" }],
+  "lastGood": [{ "modId": "sodium", "title": "Sodium", "version": "0.6.1" }, { "modId": "lithium", "title": "Lithium", "version": "0.14.0" }],
+  "expect": {
+    "label": "Most likely cause", "text": "Sodium",
+    "change": "This started after you updated Sodium 0.6.1 → 0.6.3.",
+    "suspects": [["sodium", "changed"]],
+    "others": [],
+    "lead": ["rollback", "retry-off"], "firstLabel": "Go back to 0.6.1",
+    "hunt": false
+  }
+}

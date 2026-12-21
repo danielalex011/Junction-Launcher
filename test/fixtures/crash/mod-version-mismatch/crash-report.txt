@@ -1,0 +1,30 @@
+---- Minecraft Crash Report ----
+
+// Hi. I'm Connector, and I'm a crashaholic
+=========================
+SINYTRA CONNECTOR IS PRESENT!
+Please verify issues are not caused by Connector before reporting them to mod authors.
+If you're unsure, file a report on Connector's issue tracker found at https://github.com/Sinytra/Connector/issues.
+=========================
+
+
+// Don't do that.
+
+Time: 2026-12-04 21:44:10
+Description: Rendering screen
+
+java.lang.NoSuchMethodError: 'void net.p3pp3rf1y.sophisticatedbackpacks.util.PlayerInventoryProvider.runOnBackpacks(net.minecraft.world.entity.player.Player, net.p3pp3rf1y.sophisticatedbackpacks.util.PlayerInventoryProvider$BackpackInventorySlotConsumer)'
+	at TRANSFORMER/sophisticated_jei_index@1.0.2/com.sbjeiindex.util.BackpackHelper.getEquippedBackpacksWithJEIIndexUpgrade(BackpackHelper.java:34) ~[sophisticated_jei_index-1.0.2.jar%23869!/:?] {re:mixin,re:classloading}
+	at TRANSFORMER/sophisticated_jei_index@1.0.2/com.sbjeiindex.util.BackpackHelper.getEquippedBackpackItemHandlersWithJEIIndexUpgrade(BackpackHelper.java:58) ~[sophisticated_jei_index-1.0.2.jar%23869!/:?] {re:mixin,re:classloading}
+	at TRANSFORMER/emi@1.1.24+1.21.1+neoforge/dev.emi.emi.api.recipe.EmiPlayerInventory.sbjeiindex_addFromBackpacks(Mixins:
+		 * com.sbjeiindex.mixin.emi.EmiPlayerInventoryMixin
+		:1052) ~[emi-1.1.24+1.21.1+neoforge.jar%23672!/:?] {re:mixin,re:classloading,pl:mixin:APP:emi.mixins.json:GlobalMixin from mod emi,pl:mixin:APP:sophisticated_jei_index.emi.mixins.json:emi.EmiPlayerInventoryMixin from mod sophisticated_jei_index,pl:mixin:A}
+	at TRANSFORMER/emi@1.1.24+1.21.1+neoforge/dev.emi.emi.api.recipe.EmiPlayerInventory.handler$ljh000$sophisticated_jei_index$sbjeiindex_addBackpackStacks(Mixins:
+		 * com.sbjeiindex.mixin.emi.EmiPlayerInventoryMixin
+		:1033) ~[emi-1.1.24+1.21.1+neoforge.jar%23672!/:?] {re:mixin,re:classloading,pl:mixin:APP:emi.mixins.json:GlobalMixin from mod emi,pl:mixin:APP:sophisticated_jei_index.emi.mixins.json:emi.EmiPlayerInventoryMixin from mod sophisticated_jei_index,pl:mixin:A}
+	at TRANSFORMER/emi@1.1.24+1.21.1+neoforge/dev.emi.emi.api.recipe.EmiPlayerInventory.<init>(Mixins:
+		 * com.sbjeiindex.mixin.emi.EmiPlayerInventoryMixin
+		:66) ~[emi-1.1.24+1.21.1+neoforge.jar%23672!/:?] {re:mixin,re:classloading,pl:mixin:APP:emi.mixins.json:GlobalMixin from mod emi,pl:mixin:APP:sophisticated_jei_index.emi.mixins.json:emi.EmiPlayerInventoryMixin from mod sophisticated_jei_index,pl:mixin:A}
+	at TRANSFORMER/emi@1.1.24+1.21.1+neoforge/dev.emi.emi.api.recipe.EmiPlayerInventory.of(Mixins:
+		 * com.sbjeiindex.mixin.emi.EmiPlayerInventoryMixin
+		:91) ~[emi-1.1.24+1.21.1+neoforge.jar%23672!/:?] {re:mixin,re:classloading,pl:mixin:APP:emi.mixins.json:GlobalMixin from mod emi,pl:mixin:APP:sophisticated_jei_index.emi.mixins.json:emi.EmiPlayerInventoryMixin from mod sophisticated_jei_index,pl:mixin:A}

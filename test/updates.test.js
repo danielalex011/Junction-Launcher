@@ -125,3 +125,35 @@ test('update channel: each mod stays on its own channel by default', () => {
   assert.equal(Channel.allowed('alpha', 'release', 'alpha'), true, 'the dropdown can override');
   assert.equal(Channel.allowed('release', 'alpha', 'beta'), false);
 });
+
+test('Crash Assistant Go back: the copy from the update backup (recorded so Undo works), else that version from its site', async () => {
+  const ctx = await makeCtx(fakeModrinth());
+  const instances = new Instances(ctx);
+  const content = new ContentManager(ctx, instances, createSources(ctx));
+  const inst = await instances.create({ name: 'Fabric 26.3', mcVersion: '26.3', loader: { type: 'fabric', version: '0.20.1' } });
+  await content.installProject(inst.id, { source: 'modrinth', id: 'SOD' }, 'mod', { versionId: 'v1' });
+  const was = (await instances.listContent(inst.id, 'mod'))[0];
+  const prev = { ...was, sha1: (await instances.readIndex(inst.id)).files[was.file].sha1, version: was.versionName }; // the last good launch's snapshot
+  const ups = await content.checkUpdates(inst.id);
+  const v2 = (await content.updateCandidates(inst.id, { source: 'modrinth', projectId: 'SOD', type: 'mod', currentVersionId: 'v1' })).find((v) => v.id === 'v2');
+  await content.applyUpdates(inst.id, [{ ...ups[0], version: v2 }]);
+  assert.equal((await instances.listContent(inst.id, 'mod'))[0].fileName, 'sodium-0.6.1.jar');
+
+  const online = content.sources.modrinth.version;
+  content.sources.modrinth.version = async () => { throw new Error('the backup should have been used'); };
+  await content.rollbackMod(inst.id, 'mods/sodium-0.6.1.jar', prev);
+  content.sources.modrinth.version = online;
+  let mods = await instances.listContent(inst.id, 'mod');
+  assert.deepEqual(mods.map((m) => [m.fileName, m.versionId, m.source]), [['sodium-0.6.0.jar', 'v1', 'modrinth']]);
+  const hist = await content.updateHistory(inst.id);
+  assert.deepEqual(hist[0].items, [{ title: 'Sodium', from: '0.6.1', to: '0.6.0' }]);
+  await content.undoUpdate(inst.id, hist[0].stamp);
+  assert.equal((await instances.listContent(inst.id, 'mod'))[0].fileName, 'sodium-0.6.1.jar', 'Undo brings the update back');
+
+  fs.rmSync(content.backupsDir(inst.id), { recursive: true, force: true }); // no backup: download that version
+  await content.rollbackMod(inst.id, 'mods/sodium-0.6.1.jar', prev);
+  mods = await instances.listContent(inst.id, 'mod');
+  assert.deepEqual(mods.map((m) => [m.fileName, m.versionId]), [['sodium-0.6.0.jar', 'v1']]);
+  assert.deepEqual(await content.rollbackMod(inst.id, 'mods/sodium-0.6.0.jar', prev), { restored: 0, already: true });
+  await assert.rejects(content.rollbackMod(inst.id, 'mods/sodium-0.6.0.jar', { sha1: 'not-here', source: 'local', title: 'Sodium', version: '0.5.0' }), /no longer has the copy of Sodium that worked \(0\.5\.0\)/);
+});

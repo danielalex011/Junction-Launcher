@@ -1,0 +1,14 @@
+{
+  "about": "A rule names Voxy (failed mixin): it wins over Sodium, which changed and is in the stack trace too. Junction is sure, so no other suspects are listed and the change line stays out (it isn't about Voxy).",
+  "crash": "mixin-injection-report",
+  "installed": [{ "modId": "voxy", "title": "Voxy", "version": "0.2.2" }, { "modId": "sodium", "title": "Sodium", "version": "0.6.3" }],
+  "lastGood": [{ "modId": "voxy", "title": "Voxy", "version": "0.2.2" }, { "modId": "sodium", "title": "Sodium", "version": "0.6.1" }],
+  "expect": {
+    "label": "Cause", "text": "Voxy",
+    "change": "",
+    "suspects": [["voxy", "rule"], ["sodium", "trace"]],
+    "others": [],
+    "lead": ["disable", "page"], "firstLabel": "Turn off Voxy",
+    "hunt": false
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "about": "A mod was turned off since the last good launch: Turn it back on.",
+  "crash": "unknown-watchdog",
+  "installed": [{ "modId": "sodium", "title": "Sodium", "version": "0.6.3" }, { "modId": "fabric-api", "title": "Fabric API", "version": "0.100.0", "enabled": false }],
+  "lastGood": [{ "modId": "sodium", "title": "Sodium", "version": "0.6.3" }, { "modId": "fabric-api", "title": "Fabric API", "version": "0.100.0" }],
+  "expect": {
+    "label": "Most likely cause", "text": "Fabric API",
+    "change": "This started after you turned off Fabric API.",
+    "suspects": [["fabric-api", "changed"]],
+    "others": [],
+    "lead": ["enable"], "firstLabel": "Turn Fabric API back on",
+    "hunt": false
+  }
+}

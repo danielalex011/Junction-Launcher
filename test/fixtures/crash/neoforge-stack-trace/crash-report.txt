@@ -1,0 +1,32 @@
+---- Minecraft Crash Report ----
+
+// Hi. I'm Connector, and I'm a crashaholic
+=========================
+SINYTRA CONNECTOR IS PRESENT!
+Please verify issues are not caused by Connector before reporting them to mod authors.
+If you're unsure, file a report on Connector's issue tracker found at https://github.com/Sinytra/Connector/issues.
+=========================
+
+
+
+!!! Invasive Optimizations is installed! Check its section for a list of affected mods.
+
+
+// Surprise! Haha. Well, this is awkward.
+
+Time: 2026-11-24 19:05:12
+Description: Unexpected error
+
+java.lang.IllegalArgumentException: No model for layer twilightforest:knightmetal_shield#main
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.model.geom.EntityModelSet.bakeLayer(EntityModelSet.java:17) ~[client-1.21.1-20240808.144430-srg.jar%23742!/:?] {re:mixin,pl:accesstransformer:B,pl:connector_pre_launch:A,re:classloading,pl:accesstransformer:B,pl:mixin:A,pl:connector_pre_launch:A}
+	at TRANSFORMER/twilightforest@4.8.3345/twilightforest.client.ISTER.<init>(ISTER.java:106) ~[twilightforest-1.21.1-4.8.3345-universal.jar%231261!/:4.8.3345] {re:classloading}
+	at MC-BOOTSTRAP/com.google.common@32.1.2-jre/com.google.common.base.Suppliers$NonSerializableMemoizingSupplier.get(Suppliers.java:181) ~[guava-32.1.2-jre.jar%23130!/:?] {}
+	at TRANSFORMER/twilightforest@4.8.3345/twilightforest.client.event.ClientGameEvents.handleGameBootup(ClientGameEvents.java:120) ~[twilightforest-1.21.1-4.8.3345-universal.jar%231261!/:4.8.3345] {re:classloading}
+	at MC-BOOTSTRAP/net.neoforged.bus/net.neoforged.bus.ConsumerEventHandler.invoke(ConsumerEventHandler.java:27) ~[bus-8.0.5.jar%23110!/:?] {}
+	at MC-BOOTSTRAP/net.neoforged.bus/net.neoforged.bus.EventBus.post(EventBus.java:360) ~[bus-8.0.5.jar%23110!/:?] {}
+	at MC-BOOTSTRAP/net.neoforged.bus/net.neoforged.bus.EventBus.post(EventBus.java:328) ~[bus-8.0.5.jar%23110!/:?] {}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.gui.screens.Screen.rebuildWidgets(Screen.java:337) ~[client-1.21.1-20240808.144430-srg.jar%23742!/:?] {re:mixin,pl:accesstransformer:B,pl:connector_pre_launch:A,pl:runtimedistcleaner:A,re:computing_frames,pl:accesstransformer:B,pl:connector_pre_launch:A,pl:runtimedistcleaner:A,re:classloading,pl:accesstransformer:B,pl:mixin:A,pl:connector_pre_launch:A,pl:runtimedistcleaner:A}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.gui.screens.Screen.repositionElements(Screen.java:440) ~[client-1.21.1-20240808.144430-srg.jar%23742!/:?] {re:mixin,pl:accesstransformer:B,pl:connector_pre_launch:A,pl:runtimedistcleaner:A,re:computing_frames,pl:accesstransformer:B,pl:connector_pre_launch:A,pl:runtimedistcleaner:A,re:classloading,pl:accesstransformer:B,pl:mixin:A,pl:connector_pre_launch:A,pl:runtimedistcleaner:A}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.gui.screens.Screen.resize(Screen.java:446) ~[client-1.21.1-20240808.144430-srg.jar%23742!/:?] {re:mixin,pl:accesstransformer:B,pl:connector_pre_launch:A,pl:runtimedistcleaner:A,re:computing_frames,pl:accesstransformer:B,pl:connector_pre_launch:A,pl:runtimedistcleaner:A,re:classloading,pl:accesstransformer:B,pl:mixin:A,pl:connector_pre_launch:A,pl:runtimedistcleaner:A}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.Minecraft.resizeDisplay(Minecraft.java:1326) ~[client-1.21.1-20240808.144430-srg.jar%23742!/:?] {re:mixin,pl:accesstransformer:B,pl:connector_pre_launch:A,pl:runtimedistcleaner:A,re:computing_frames,pl:accesstransformer:B,pl:connector_pre_launch:A,pl:runtimedistcleaner:A,re:classloading,pl:accesstransformer:B,pl:mixin:A,pl:connector_pre_launch:A,pl:runtimedistcleaner:A}
+	at TRANSFORMER/minecraft@1.21.1/com.mojang.blaze3d.platform.Window.onFramebufferResize(Window.java:251) ~[client-1.21.1-20240808.144430-srg.jar%23742!/:?] {re:mixin,pl:runtimedistcleaner:A,re:classloading,pl:mixin:APP:dynamic_fps-common.mixins.json:WindowMixin from mod dynamic_fps,pl:mixin:APP:mixins.borderlesswindow.json:WindowMixins from mod borderlesswindow,pl:mixin:APP:sodium-common.mixins.json:core.WindowMixin from mod sodium,pl:mixin:APP:sodium-common.mixins.json:workarounds.context_creation.WindowMixin from mod sodium,pl:mixin:APP:immediatelyfast-common.mixins.json:core.MixinWindow from mod immediatelyfast,pl:mixin:APP:fancymenu.mixins.json:client.MixinWindow from mod fancymenu,pl:mixin:APP:sodium-extra.mixins.json:adaptive_sync.MixinWindow from mod sodium_extra,pl:mixin:APP:sodium-extra.mixins.json:reduce_resolution_on_mac.MixinWindow from mod sodium_extra,pl:mixin:APP:relics.mixins.json:WindowMixin from mod relics,pl:mixin:APP:kubejs.mixins.json:WindowMixin from mod kubejs,pl:mixin:APP:mixins.iris.json:MixinWindow from mod iris,pl:mixin:A,pl:runtimedistcleaner:A}

@@ -352,9 +352,7 @@ function playButton(inst, size = '') {
 
 on('inst:state', ({ id, state: st, exit, error }) => {
   if (st) state.running.set(id, st); else state.running.delete(id);
-  if (exit && exit.code !== 0 && exit.code !== null) {
-    toast(`Minecraft exited with code ${exit.code}.${exit.crashReport ? ' A crash report was written — see the Logs tab.' : ''}`, 'error');
-  }
+  // A crash is announced by the Crash Assistant (inst:crash, instance.js), with the cause in plain words.
   if (error && !/already running/.test(error)) { /* already toasted by caller */ }
   if (state.view === 'library' || state.view === 'home') go(state.view);
   if (state.view === 'instance' && state.params.id === id) refreshInstanceHeader();

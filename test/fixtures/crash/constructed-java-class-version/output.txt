@@ -1,0 +1,6 @@
+[Junction] Java: C:\Program Files\Java\jdk-17\bin\javaw.exe
+[Junction] Launching fabric-loader-0.16.10-1.21.1 as Steve
+Exception in thread "main" java.lang.UnsupportedClassVersionError: net/caffeinemc/mods/sodium/client/SodiumClientMod has been compiled by a more recent version of the Java Runtime (class file version 65.0), this version of the Java Runtime only recognizes class file versions up to 61.0
+	at java.base/java.lang.ClassLoader.defineClass1(Native Method)
+	at java.base/java.lang.ClassLoader.defineClass(ClassLoader.java:1017)
+	at net.fabricmc.loader.impl.launch.knot.KnotClassDelegate.loadClass(KnotClassDelegate.java:226)
