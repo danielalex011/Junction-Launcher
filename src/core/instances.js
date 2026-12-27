@@ -6,7 +6,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
-const { exists, readJson, writeJson, ensureDir, slugify, shortId, copyDir, hashFile, safeJoin, imageTypeOfFile } = require('./util');
+const { exists, readJson, writeJson, ensureDir, slugify, shortId, copyDir, hashFile, hashBuffer, safeJoin, imageTypeOfFile } = require('./util');
 const { readModMetadata, isClientOnly } = require('./content/metadata');
 const { cleanStyle, randomStyle, renderIcon, ART_VERSION } = require('./iconart');
 
@@ -64,6 +64,13 @@ function tidyInstance(j) {
 /** A group's name as it is stored: one line, at most 40 characters; null for none. */
 const cleanGroup = (v) => String(v ?? '').replace(/[\s\u0000-\u001f]+/g, ' ').trim().slice(0, 40).trim() || null;
 const sameGroup = (a, b) => Boolean(a && b) && a.toLowerCase() === b.toLowerCase();
+
+/** What a jar says about itself and its sha1, from reading the file once. */
+async function readNewMod(full) {
+  let buf;
+  try { buf = await fsp.readFile(full); } catch { return { meta: readModMetadata(full), sha1: await hashFile(full, 'sha1') }; } // too big to hold in memory
+  return { meta: readModMetadata(buf), sha1: hashBuffer(buf, 'sha1') };
+}
 
 class Instances {
   constructor(ctx) {
@@ -262,6 +269,7 @@ class Instances {
     let idx = await this.readIndex(id);
     const patches = new Map();
     const found = [];
+    const unread = [];
     const names = await fsp.readdir(dir).catch(() => []);
     for (const name of names) {
       const enabled = !name.endsWith('.disabled');
@@ -273,13 +281,19 @@ class Instances {
       if (!st || !st.isFile()) continue;
       const entry = idx.files[rel];
       if (type === 'mod' && (entry?.metaSize !== st.size || entry?.metaMtime !== st.mtimeMs)) {
-        const meta = readModMetadata(full);
-        patches.set(rel, { meta: meta || null, metaSize: st.size, metaMtime: st.mtimeMs, sha1: await hashFile(full, 'sha1') });
+        unread.push({ rel, full, st });
       } else if (!entry?.sha1) {
         patches.set(rel, { sha1: await hashFile(full, 'sha1') });
       }
       found.push({ rel, base, enabled, size: st.size });
     }
+    // New and changed jars, a few at a time.
+    await Promise.all(Array.from({ length: 4 }, async () => {
+      for (let job = unread.shift(); job; job = unread.shift()) {
+        const { meta, sha1 } = await readNewMod(job.full);
+        patches.set(job.rel, { meta: meta || null, metaSize: job.st.size, metaMtime: job.st.mtimeMs, sha1 });
+      }
+    }));
     // Index entries whose files were deleted outside the launcher.
     const present = new Set(found.map((f) => f.rel));
     const gone = Object.keys(idx.files).filter((rel) => rel.startsWith(`${sub}/`) && !present.has(rel));

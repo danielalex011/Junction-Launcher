@@ -32,6 +32,7 @@ function manifestVersion(read) {
   return m ? m[1].trim() : undefined;
 }
 
+/** `file`: a path, or the jar's bytes. */
 function readModMetadata(file) {
   let zip;
   try { zip = openJar(file); } catch { return null; }

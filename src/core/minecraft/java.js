@@ -22,6 +22,15 @@ function javaExecutable(dir) {
   return path.join(dir, 'bin', 'java');
 }
 
+const LOOK_MS = 4000; // how long Play waits for Mojang's answer when the Java it needs is already installed
+
+/** JSON within `ms` in all, a connection that opens and then goes quiet included. One try. */
+async function jsonWithin(ctx, url, ms) {
+  let timer;
+  const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error(`No answer within ${ms} ms: ${url}`)), ms); });
+  try { return await Promise.race([ctx.http.json(url, { retries: 0, timeout: ms }), late]); } finally { clearTimeout(timer); }
+}
+
 async function getIndex(ctx) {
   const cacheFile = path.join(ctx.paths.cache, 'java-runtimes.json');
   try {
@@ -35,18 +44,28 @@ async function getIndex(ctx) {
   }
 }
 
-async function ensureRuntime(ctx, component, onProgress = () => {}, { force = false } = {}) {
+async function ensureRuntime(ctx, component, onProgress = () => {}, { force = false, lookMs = LOOK_MS } = {}) {
   const dir = path.join(ctx.paths.runtimes, component);
   const markerFile = path.join(dir, '.junction-runtime.json');
   const marker = await readJson(markerFile, null);
   const exe = javaExecutable(dir);
 
+  const installed = !force && Boolean(marker) && (await exists(exe));
+
   let index;
-  try {
-    index = await getIndex(ctx);
-  } catch (e) {
-    if (marker && (await exists(exe))) return exe; // offline but already installed
-    throw e;
+  if (installed) {
+    // Only a look for a newer build: with no quick answer (offline, or a connection that hangs) the installed Java is used.
+    try {
+      index = await jsonWithin(ctx, RUNTIME_INDEX, lookMs);
+      await writeJson(path.join(ctx.paths.cache, 'java-runtimes.json'), index);
+    } catch { return exe; }
+  } else {
+    try {
+      index = await getIndex(ctx);
+    } catch (e) {
+      if (marker && (await exists(exe))) return exe; // offline but already installed
+      throw e;
+    }
   }
   const entries = index[platformKey()]?.[component];
   if (!entries || !entries.length) {
@@ -54,9 +73,12 @@ async function ensureRuntime(ctx, component, onProgress = () => {}, { force = fa
     throw new Error(`Mojang has no "${component}" Java runtime for ${platformKey()}. Set a Java path in Settings or the instance settings.`);
   }
   const entry = entries[0];
-  if (!force && marker && marker.manifestSha1 === entry.manifest.sha1 && (await exists(exe))) return exe; // force = repair: check every file again
+  if (installed && marker.manifestSha1 === entry.manifest.sha1) return exe; // force = repair: check every file again
 
-  const manifest = await ctx.http.json(entry.manifest.url);
+  let manifest;
+  if (installed) {
+    try { manifest = await jsonWithin(ctx, entry.manifest.url, lookMs); } catch { return exe; } // nothing was changed yet: the newer build can wait
+  } else manifest = await ctx.http.json(entry.manifest.url);
   const files = Object.entries(manifest.files);
   await ensureDir(dir);
   for (const [rel, f] of files) {

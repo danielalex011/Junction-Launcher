@@ -33,6 +33,8 @@ async function groupsChanged() {
 function libraryGroups(list, card, shown = () => ({ items: list, searching: false })) {
   const box = h('div');
   const folded = new Set(state.settings?.libraryGroupsCollapsed || []);
+  let dragged = null; // the instance whose card is being dragged to another group
+  const stopDrag = () => { dragged = null; box.querySelectorAll('.lib-group').forEach((s) => { s.classList.remove('drop-here'); if (s.classList.contains('lib-out')) s.hidden = true; }); };
   const draw = () => {
     const { items, searching } = shown();
     const all = librarySections(list);
@@ -45,14 +47,53 @@ function libraryGroups(list, card, shown = () => ({ items: list, searching: fals
       call('settings:set', patch).catch((e) => toast(e.message, 'error'));
       draw();
     };
-    box.replaceChildren(...librarySections(items).map((s) => {
+    const dragCard = (inst) => {
+      const el = card(inst);
+      el.setAttribute('draggable', 'true');
+      el.addEventListener('dragstart', (e) => {
+        dragged = inst;
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('application/x-junction-instance', inst.id); // not text: nothing else should take it
+        setTimeout(() => { if (dragged && out) out.hidden = false; }, 0); // changing the page during dragstart itself would end the drag
+      });
+      el.addEventListener('dragend', stopDrag);
+      return el;
+    };
+    const dropOn = (el, s) => {
+      const other = () => dragged && groupKey(dragged.group) !== s.key;
+      el.addEventListener('dragover', (e) => {
+        if (!dragged) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = other() ? 'move' : 'none';
+        el.classList.toggle('drop-here', Boolean(other()));
+      });
+      el.addEventListener('dragleave', (e) => { if (!e.relatedTarget || !el.contains(e.relatedTarget)) el.classList.remove('drop-here'); });
+      el.addEventListener('drop', async (e) => {
+        const inst = other() ? dragged : null;
+        stopDrag();
+        if (!inst) return;
+        e.preventDefault();
+        try {
+          await call('group:set', inst.id, s.name || '');
+          toast(s.name ? `${inst.name} is in ${s.name}` : `${inst.name} is in no group`, 'good');
+          await groupsChanged();
+        } catch (err) { toast(err.message, 'error'); }
+      });
+      return el;
+    };
+    const sections = librarySections(items);
+    // A place to drop a card to take it out of its group, when the page has no "No group" section. Shown while dragging.
+    const out = sections.some((s) => !s.name) ? null
+      : dropOn(h('section', { class: 'lib-group lib-out', hidden: true }, h('div', { class: 'lib-group-head cgroup' }, h('span', { class: 'cg-label' }, 'No group'), h('span', { class: 'hint' }, 'Drop here to take it out of its group'))), { key: '', name: null });
+    box.replaceChildren(...sections.map((s) => {
       const shut = !searching && folded.has(s.key);
       const menu = (anchor) => popupMenu(anchor, [
         { label: 'Edit group…', icon: 'edit', onClick: () => groupDialog(s.name) },
         { label: 'Remove group', icon: 'x', onClick: () => removeGroup(all.find((x) => x.key === s.key)) },
       ]);
       const playing = shut && s.items.some((i) => state.running.get(i.id) === 'running');
-      return h('section', { class: 'lib-group' },
+      return dropOn(h('section', { class: 'lib-group' },
         h('div', { class: `lib-group-head cgroup${shut ? ' folded' : ''}`, oncontextmenu: s.name ? (e) => { e.preventDefault(); menu(pointAnchor(e.clientX, e.clientY)); } : null },
           h('button', { class: 'cg-toggle', type: 'button', 'aria-expanded': String(!shut), disabled: searching, title: searching ? 'Groups stay open while you search' : shut ? 'Show this group' : 'Fold this group', onclick: () => toggle(s) },
             icon('chevronDown', 16),
@@ -60,8 +101,8 @@ function libraryGroups(list, card, shown = () => ({ items: list, searching: fals
             h('span', { class: 'count' }, String(s.items.length)),
             playing ? h('span', { class: 'state-dot', title: 'An instance in this group is running' }) : null),
           s.name ? h('button', { class: 'btn ghost icon sm', type: 'button', title: `Options for ${s.name}`, onclick: (e) => menu(e.currentTarget) }, icon('more', 16)) : null),
-        shut ? null : h('div', { class: 'grid' }, s.items.map(card)));
-    }));
+        shut ? null : h('div', { class: 'grid' }, s.items.map(dragCard))), s);
+    }), out);
   };
   draw();
   return { el: box, draw };

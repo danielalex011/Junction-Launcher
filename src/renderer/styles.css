@@ -286,6 +286,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .lib-group-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .lib-group-head.folded { margin-bottom: 0; }
 .lib-group-head.cgroup .cg-toggle { font-size: 15px; }
+.lib-group.drop-here { outline: 2px dashed var(--accent); outline-offset: 8px; border-radius: var(--radius); }
+.card[draggable="true"] img { -webkit-user-drag: none; } /* dragging the picture drags the card */
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; cursor: pointer; display: flex; flex-direction: column; gap: 12px; transition: border-color .12s, transform .12s; }
 .card:hover { border-color: var(--border-hover); }
 .card .c-top { display: flex; gap: 12px; align-items: center; }

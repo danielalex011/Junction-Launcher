@@ -190,3 +190,32 @@ test('Library: sorting by name, version and playtime works inside groups and is 
   await ctx.settings.update({ librarySort: 'colour' });
   assert.equal(ctx.settings.get('librarySort'), 'played');
 });
+
+test('Library: dragging a card to another group moves it; its own group does nothing; "No group" shows up while dragging', async () => {
+  const l = await library([inst('Alpha', 'Packs'), inst('Beta', 'Other')]);
+  const data = {};
+  const dataTransfer = { setData: (k, v) => { data[k] = v; } };
+  const card = (name) => l.page.all('.card').find((c) => c.textContent.includes(name));
+  const group = (name) => l.page.all('.lib-group').find((g) => g.querySelector('.cg-label').textContent === name);
+  assert.equal(group('No group'), undefined);
+  await card('Alpha').fire('dragstart', { dataTransfer });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(data, { 'application/x-junction-instance': 'alpha' });
+  await group('Packs').fire('dragover', { dataTransfer });
+  assert.deepEqual([dataTransfer.dropEffect, group('Packs').classList.contains('drop-here')], ['none', false]);
+  await group('Other').fire('dragover', { dataTransfer });
+  assert.deepEqual([dataTransfer.dropEffect, group('Other').classList.contains('drop-here')], ['move', true]);
+  await group('No group').fire('drop', { dataTransfer });
+  assert.deepEqual(l.asked(), [['group:set', 'alpha', '']]);
+  await card('Alpha').fire('dragstart', { dataTransfer });
+  await group('Packs').fire('drop', { dataTransfer });
+  await card('Alpha').fire('dragstart', { dataTransfer });
+  await card('Alpha').fire('dragend');
+  await group('Other').fire('drop', { dataTransfer }); // a file from outside, say: no card is being dragged
+  assert.equal(l.asked().length, 1);
+  await card('Alpha').fire('dragstart', { dataTransfer });
+  await group('Other').fire('drop', { dataTransfer });
+  assert.deepEqual(l.asked().at(-1), ['group:set', 'alpha', 'Other']);
+  // Without groups there is nowhere to drag to.
+  assert.equal((await library([inst('Alpha'), inst('Beta')])).page.all('.card')[0].getAttribute('draggable'), null);
+});
