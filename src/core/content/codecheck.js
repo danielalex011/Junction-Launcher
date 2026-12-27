@@ -121,7 +121,7 @@ function summarise(file, { intermediary = false } = {}) {
       }
     }
   };
-  try { walk(openJar(file), []); } catch { return { classes: new Map(), refs: new Map(), adds: new Map() }; }
+  try { walk(openJar(file), []); } catch { return { classes: new Map(), refs: new Map(), adds: new Map(), unread: true }; }
   const refs = new Map();
   const adds = new Map();
   const use = (target, member) => {
@@ -150,6 +150,28 @@ function summarise(file, { intermediary = false } = {}) {
     for (const [owner, member] of c.memberRefs) use(owner, member);
   }
   return { classes, refs, adds };
+}
+
+/** What a lookup needs to know of one class: { superName, interfaces, members: Set }, or null when it can't be read. */
+function classInfo(zip, cls) {
+  const c = parseClass(zip.read(`${cls}.class`));
+  return c ? { superName: c.superName, interfaces: c.interfaces, members: new Set(c.members) } : null;
+}
+
+/** classInfo of many classes of one jar, opening it once. wanted: [[class, path of nested jars to it]]. Unreadable ones are left out. */
+function readClasses(file, wanted) {
+  const out = new Map();
+  const zips = new Map(); // path of nested jars -> the opened jar
+  for (const [cls, chain] of wanted) {
+    try {
+      const id = chain.join('!');
+      if (!zips.has('')) zips.set('', openJar(file));
+      if (!zips.has(id)) zips.set(id, chain.reduce((zip, step) => openJar(zip.read(step)), zips.get('')));
+      const info = classInfo(zips.get(id), cls);
+      if (info) out.set(cls, info);
+    } catch { /* CodeReader.lookUp tries again */ }
+  }
+  return out;
 }
 
 // ---- a whole mods folder --------------------------------------------------------------------------
@@ -181,8 +203,9 @@ class CodeReader {
   constructor(env) {
     this.env = env;
     this.intermediary = env.loader === 'fabric' || env.loader === 'quilt';
-    this.summaries = new Map();
-    this.classInfo = new Map();
+    this.summaries = new Map(); // file, size and date -> summarise(), with `info`: the classes of it that were looked up
+    this.jarsRead = 0; // jars opened to summarise them (not the remembered ones)
+    this.learned = false; // whether anything was read that codecache.js doesn't have yet
     this.open = new Map(); // the last few jars opened for looking classes up
   }
 
@@ -191,16 +214,16 @@ class CodeReader {
     let s = this.summaries.get(key);
     if (!s) {
       s = summarise(f.file, { intermediary: this.intermediary });
-      s.key = key;
+      s.info = new Map();
       this.summaries.set(key, s);
-      if (this.summaries.size % 5 === 0) await pause(); // the window stays responsive on a first read
+      this.learned = true;
+      if (++this.jarsRead % 5 === 0) await pause(); // the window stays responsive on a first read
     }
     return s;
   }
 
   lookUp(file, summary, cls) {
-    const key = `${summary.key}|${cls}`;
-    let info = this.classInfo.get(key);
+    let info = summary.info.get(cls);
     if (info === undefined) {
       info = null;
       try {
@@ -213,11 +236,11 @@ class CodeReader {
           this.open.set(id, zip);
           if (this.open.size > 8) this.open.delete(this.open.keys().next().value);
         }
-        const c = parseClass(zip.read(`${cls}.class`));
-        if (c) info = { superName: c.superName, interfaces: c.interfaces, members: new Set(c.members) };
+        info = classInfo(zip, cls);
       } catch { /* unreadable: nothing to say */ }
-      this.classInfo.set(key, info);
-    }
+      summary.info.set(cls, info);
+      this.learned = true;
+    } else if (info && !(info.members instanceof Set)) info.members = new Set(info.members); // remembered as a list
     return info;
   }
 
@@ -246,6 +269,32 @@ class World {
       }
     }
     this.roots = null;
+  }
+
+  /**
+   * The classes broken() is going to look up and that weren't read yet, as Map file -> [[class, chain]], so they can be read a
+   * jar at a time. Only an advance: what it misses is looked up when needed. Reading them can uncover more (what they extend).
+   */
+  unreadLookups(files) {
+    const out = new Map();
+    const asked = new Set();
+    const want = (cls, member) => {
+      const f = this.where.get(cls)?.[0];
+      if (!f || asked.has(`${cls} ${member}`)) return;
+      asked.add(`${cls} ${member}`);
+      const { info: known, classes } = f.summary;
+      if (!known.has(cls)) {
+        const list = out.get(f) || new Map();
+        list.set(cls, classes.get(cls));
+        out.set(f, list);
+        return;
+      }
+      const info = this.reader.lookUp(f.file, f.summary, cls);
+      if (!info || info.members.has(member) || member.startsWith('<')) return;
+      for (const up of [info.superName, ...info.interfaces, ...(this.adds.get(cls)?.interfaces || [])]) if (up) want(up, member);
+    };
+    for (const f of files) for (const [cls, members] of f.summary.refs) for (const member of members) want(cls, member);
+    return new Map([...out].map(([f, list]) => [f, [...list]]));
   }
 
   /** Whether `cls` (or something it extends) has `member`: true, false, or null when it can't be told. */
@@ -358,4 +407,4 @@ function symbolName({ cls, member }) {
 /** The jar's size and date, so a reader notices a file that was rewritten. */
 async function stamp(file) { const st = await fsp.stat(file); return { size: st.size, mtime: st.mtimeMs }; }
 
-module.exports = { CodeReader, parseClass, summarise, symbolName, stamp };
+module.exports = { CodeReader, parseClass, summarise, readClasses, symbolName, stamp };

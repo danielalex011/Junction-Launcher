@@ -247,6 +247,7 @@ function registerIpc() {
   handle('inst:delete', async (id) => {
     if (running.has(id)) throw new Error('Stop the game before deleting this instance.');
     await instances.remove(id);
+    await depfix.dropCaches(id);
   });
   handle('inst:duplicate', async (id) => instances.duplicate(id));
   handle('inst:openFolder', async (id, sub) => {

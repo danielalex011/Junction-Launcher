@@ -17,6 +17,7 @@ const { foldModId, modName } = require('./modnames');
 const { LOADER_NAMES } = require('../loaders');
 const { readModMetadata } = require('./metadata');
 const { CodeReader, symbolName, stamp } = require('./codecheck');
+const codecache = require('./codecache');
 const { packFileOf, fileStem } = require('./packlink');
 const { entryKey, projectKey } = require('./shared');
 const { sidesOf, pickFile } = require('./manager');
@@ -196,18 +197,26 @@ class DepFix {
     return this.shas.get(key);
   }
 
+  /** What the code check read from each of the instance's jars, so a changed folder only needs its new jars read. */
+  jarsFile(instId) { return path.join(this.ctx.paths.cache, 'codejars', `${path.basename(this.instances.instDir(instId))}.bin`); }
+
+  /** Removes what the checks remember about a deleted instance. */
+  async dropCaches(instId) {
+    const id = path.basename(this.instances.instDir(instId));
+    for (const f of [path.join('modreqs', `${id}.json`), path.join('codecheck', `${id}.json`), path.join('codejars', `${id}.bin`)]) await fsp.rm(path.join(this.ctx.paths.cache, f), { force: true }).catch(() => {});
+  }
+
   /** The code check of the folder as it is, kept until a mod, the loader or a linked pack's version changes. */
   async rememberedCode(inst, env, files) {
     const cacheFile = path.join(this.ctx.paths.cache, 'codecheck', `${path.basename(this.instances.instDir(inst.id))}.json`);
     const signature = [CODE_FORMAT, env.loader, env.mcVersion, inst.pack?.versionId, inst.pack2?.versionId, signatureOf(files)].join('|');
     const saved = await readJson(cacheFile, null);
     if (saved?.signature === signature) return saved.risks;
-    const reader = new CodeReader(env);
-    const world = await reader.world(files);
+    const pairs = await codecache.findBroken({ files, env, cacheFile: this.jarsFile(inst.id) });
     const lists = await this.packLists(inst);
     const title = await this.titles(inst.id, files, env);
     const risks = [];
-    for (const f of await this.broken(world, env, lists)) risks.push({ key: f.key, kind: 'code', from: f.from, to: f.to, text: codeText(f, title) });
+    for (const f of await this.judged(pairs, files, lists)) risks.push({ key: f.key, kind: 'code', from: f.from, to: f.to, text: codeText(f, title) });
     await ensureDir(path.dirname(cacheFile));
     await writeJson(cacheFile, { signature, risks }).catch(() => {});
     return risks;
@@ -231,6 +240,19 @@ class DepFix {
     return lists.some((l) => l.files.some((f) => sha(f.sha1) === x) && l.files.some((f) => sha(f.sha1) === y));
   }
 
+  /** Findings [{ from, to, symbols }] without the pairs a linked pack ships together, each with its key (the two files). */
+  async judged(found, files, lists) {
+    const byRel = new Map(files.map((f) => [f.rel, f]));
+    const out = [];
+    for (const p of found) {
+      const a = byRel.get(p.from).file;
+      const b = byRel.get(p.to).file;
+      if (await this.shippedTogether(lists, a, b)) continue;
+      out.push({ ...p, key: `${await this.shaOf(a)}|${await this.shaOf(b)}` });
+    }
+    return out;
+  }
+
   /**
    * What mods use of each other that isn't there: [{ from, to, symbols, key }] (rels). With `before` (the folder before files
    * were swapped), also what `before` had and this folder lost. Pairs a linked pack ships together are left alone.
@@ -251,13 +273,9 @@ class DepFix {
           found.set(to, list);
         }
       }
-      for (const [to, symbols] of found) {
-        const other = world.byRel.get(to);
-        if (await this.shippedTogether(lists, f.file, other.file)) continue;
-        out.push({ from: f.rel, to, symbols, key: `${await this.shaOf(f.file)}|${await this.shaOf(other.file)}` });
-      }
+      for (const [to, symbols] of found) out.push({ from: f.rel, to, symbols });
     }
-    return out;
+    return this.judged(out, world.files, lists);
   }
 
   // ---- finding other versions -------------------------------------------------------------------
@@ -796,6 +814,7 @@ class DepFix {
     const choices = [];
     if (env.loader !== 'vanilla') {
       report(0.1, 'Reading what the mods use of each other');
+      await codecache.restore(run.code, this.jarsFile(instId), files); // the check above has read them already
       run.original = await run.code.world(files);
       if (problems.length) {
         await this.solve(run, report);
