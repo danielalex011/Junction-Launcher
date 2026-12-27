@@ -140,6 +140,7 @@ function instanceMenuItems(inst) {
     ...(inst.loader?.type && inst.loader.type !== 'vanilla' ? [{ label: 'Check that the mods fit together…', icon: 'check', onClick: () => modCheckDialog(inst) }] : []),
     { label: 'Open mods folder', icon: 'folder', onClick: () => call('inst:openFolder', inst.id, 'mods') },
     { label: 'Rename…', icon: 'edit', onClick: () => renameInstanceDialog(inst) },
+    { label: 'Move to group…', icon: 'grid', onClick: () => moveToGroupDialog(inst) },
     { label: 'Duplicate', icon: 'copy', onClick: async () => { const c = await call('inst:duplicate', inst.id); toast(`Created ${c.name}`, 'good'); go('instance', { id: c.id }); } },
     { label: 'Delete instance', icon: 'trash', danger: true, onClick: async () => {
       if (!(await confirmDialog(`Delete ${inst.name}?`, 'This deletes the instance folder including worlds, configs and mods. This cannot be undone.', 'Delete', true))) return;

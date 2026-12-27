@@ -655,10 +655,10 @@ class PackLink {
 
   /** Newest version of the linked pack, if it is newer than the installed one (by date; a beta you picked is not "behind").
    *  Next to a second pack only versions for the instance's Minecraft version and loader count: others can't be used. */
-  async checkUpdate(instId) {
+  async checkUpdate(instId, sources = this.sources) {
     const inst = await this.instances.get(instId);
     if (!isLinkedPack(inst)) return null;
-    const list = await this.sources[inst.pack.source].versions(inst.pack.projectId, {});
+    const list = await sources[inst.pack.source].versions(inst.pack.projectId, {});
     const latest = fit.newestUpdate(list, inst.pack.versionId, hasSecondPack(inst) ? fit.ofInstance(inst) : null);
     if (!latest) return null;
     return { versionId: latest.id, versionName: latest.versionNumber, date: latest.date, releaseType: latest.releaseType, gameVersions: latest.gameVersions || [], loaders: latest.loaders || [] };

@@ -30,6 +30,7 @@ function defaults() {
     checkForUpdates: true, // the installed build looks for a new Junction on GitHub at startup and then daily (it still asks before installing)
     cfApiBase: 'https://api.curseforge.com',
     contentGroupBy: 'none', // the instance page's Mods / Resource packs / Shaders list: 'none' | 'environment' | 'source'
+    libraryGroupsCollapsed: [], // the Library's instance groups that are folded shut: lower-case names, '' = No group
     contentGroupsCollapsed: [], // group headers folded shut there, e.g. "environment:client" or "source:mine:curseforge"
   };
 }
@@ -120,6 +121,7 @@ class Settings {
     d.notifyOnFinish = d.notifyOnFinish !== false;
     if (!['none', 'environment', 'source'].includes(d.contentGroupBy)) d.contentGroupBy = 'none';
     d.contentGroupsCollapsed = Array.isArray(d.contentGroupsCollapsed) ? [...new Set(d.contentGroupsCollapsed.filter((k) => typeof k === 'string' && k.length < 80))].slice(0, 200) : [];
+    d.libraryGroupsCollapsed = Array.isArray(d.libraryGroupsCollapsed) ? [...new Set(d.libraryGroupsCollapsed.filter((k) => typeof k === 'string' && k.length < 80))].slice(0, 200) : [];
     const by = {};
     for (const [k, v] of Object.entries(d.javaByMajor && typeof d.javaByMajor === 'object' ? d.javaByMajor : {})) {
       if (['8', '17', '21', '25'].includes(String(k)) && typeof v === 'string' && v.trim()) by[String(k)] = v.trim();

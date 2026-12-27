@@ -428,11 +428,11 @@ class SecondPack {
 
   /** Newest release of the second pack that fits the instance's Minecraft version and loader (it can't change those), if it is
    *  newer than the installed one (by date, like the main pack's check). */
-  async checkUpdate(instId) {
+  async checkUpdate(instId, sources = this.sources) {
     const inst = await this.instances.get(instId);
     if (!hasSecondPack(inst)) return null;
     const p2 = inst.pack2;
-    const latest = fit.newestUpdate(await this.sources[p2.source].versions(p2.projectId, {}), p2.versionId, fit.ofInstance(inst));
+    const latest = fit.newestUpdate(await sources[p2.source].versions(p2.projectId, {}), p2.versionId, fit.ofInstance(inst));
     if (!latest) return null;
     return { versionId: String(latest.id), versionName: latest.versionNumber, date: latest.date, releaseType: latest.releaseType, gameVersions: latest.gameVersions || [], loaders: latest.loaders || [] };
   }

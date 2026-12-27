@@ -61,6 +61,10 @@ function tidyInstance(j) {
   return j;
 }
 
+/** A group's name as it is stored: one line, at most 40 characters; null for none. */
+const cleanGroup = (v) => String(v ?? '').replace(/[\s\u0000-\u001f]+/g, ' ').trim().slice(0, 40).trim() || null;
+const sameGroup = (a, b) => Boolean(a && b) && a.toLowerCase() === b.toLowerCase();
+
 class Instances {
   constructor(ctx) {
     this.ctx = ctx;
@@ -130,10 +134,42 @@ class Instances {
 
   async update(id, patch) {
     const inst = await this.get(id);
-    const allowed = ['name', 'mcVersion', 'loader', 'icon', 'pack', 'lastPlayed', 'playtimeMs', 'memoryMax', 'memoryMin', 'memoryMode', 'memoryWarnOff', 'jvmArgs', 'javaPath', 'resolution', 'joinServer', 'notes', 'importedFrom', 'originalIcon', 'iconVersion', 'iconStyle', 'iconArtVersion', 'unlinkedPack', 'template', 'pack2', 'unlinkedPack2', 'copyChoices', 'memSessions'];
+    const allowed = ['name', 'mcVersion', 'loader', 'icon', 'pack', 'lastPlayed', 'playtimeMs', 'memoryMax', 'memoryMin', 'memoryMode', 'memoryWarnOff', 'jvmArgs', 'javaPath', 'resolution', 'joinServer', 'notes', 'importedFrom', 'originalIcon', 'iconVersion', 'iconStyle', 'iconArtVersion', 'unlinkedPack', 'template', 'pack2', 'unlinkedPack2', 'copyChoices', 'memSessions', 'group'];
     for (const k of allowed) if (k in patch) inst[k] = patch[k];
     await writeJson(path.join(this.instDir(id), 'instance.json'), inst);
     return inst;
+  }
+
+  // ---- groups ----------------------------------------------------------------
+  // A group is a name on its instances (inst.group), so it exists as long as an instance is in it. Names ignore case.
+
+  /**
+   * Puts the instances `ids` in the group `name`. With `from` (the group being changed), its other instances leave it, so this
+   * renames too. A name another group already has joins that group. Returns { name } as it is shown.
+   */
+  async saveGroup({ name, from = null, ids = [] }) {
+    const typed = cleanGroup(name);
+    if (!typed) throw new Error('Type a name for the group first.');
+    const list = await this.list();
+    const final = list.find((i) => sameGroup(i.group, typed) && !sameGroup(i.group, from))?.group || typed;
+    const members = new Set(ids.map(String));
+    for (const inst of list) {
+      const next = members.has(inst.id) ? final : sameGroup(inst.group, from) ? null : inst.group || null;
+      if (next !== (inst.group || null)) await this.update(inst.id, { group: next });
+    }
+    return { name: final };
+  }
+
+  /** Moves one instance to a group, or out of its group (an empty name). */
+  async setGroup(id, name) {
+    if (cleanGroup(name)) return this.saveGroup({ name, ids: [id] });
+    await this.update(id, { group: null });
+    return { name: null };
+  }
+
+  /** Takes a group away; its instances stay. */
+  async removeGroup(name) {
+    for (const inst of await this.list()) if (sameGroup(inst.group, name)) await this.update(inst.id, { group: null });
   }
 
   // ---- icons -----------------------------------------------------------------

@@ -249,6 +249,9 @@ function registerIpc() {
     await instances.remove(id);
     await depfix.dropCaches(id);
   });
+  handle('group:save', async (g) => instances.saveGroup({ name: g?.name, from: g?.from || null, ids: Array.isArray(g?.ids) ? g.ids : [] }));
+  handle('group:set', async (id, name) => instances.setGroup(id, name));
+  handle('group:remove', async (name) => instances.removeGroup(String(name || '')));
   handle('inst:duplicate', async (id) => instances.duplicate(id));
   handle('inst:openFolder', async (id, sub) => {
     const p = sub ? path.join(instances.gameDir(id), sub) : instances.gameDir(id);

@@ -8,6 +8,7 @@ async function renderLibrary(_p, token) {
   for (const i of list) if (i.state) state.running.set(i.id, i.state);
   const head = h('div', { class: 'page-head' },
     h('h1', null, 'Library'),
+    list.length > 1 ? h('button', { class: 'btn', type: 'button', title: 'Sort your instances into groups', onclick: () => groupDialog() }, icon('grid'), 'New group') : null,
     h('button', { class: 'btn', type: 'button', onclick: (e) => importMenu(e.currentTarget) }, icon('login'), 'Import'),
     h('button', { class: 'btn primary', type: 'button', onclick: () => newInstanceDialog() }, icon('plus'), 'New instance'));
   let body;
@@ -20,7 +21,7 @@ async function renderLibrary(_p, token) {
         h('button', { class: 'btn lg', type: 'button', onclick: () => go('browse', { type: 'modpack' }) }, icon('box'), 'Browse modpacks'),
         h('button', { class: 'btn lg', type: 'button', onclick: () => importFromLaunchers() }, icon('login'), 'Import from another launcher')));
   } else {
-    body = h('div', { class: 'grid' }, list.map((inst) => {
+    body = libraryGroups(list, (inst) => {
       const chips = [updateBadge(inst.id, badges[inst.id]), inst.pack ? sourceBadge(inst.pack.source === 'file' ? 'file' : inst.pack.source) : null, addedBadge(inst, added[inst.id])].filter(Boolean);
       const played = inst.lastPlayed ? agoShort(inst.lastPlayed) : 'Never played';
       const playedTip = inst.lastPlayed ? `Last played ${ago(inst.lastPlayed)}` : '';
@@ -36,7 +37,7 @@ async function renderLibrary(_p, token) {
             ...chips,
             crowded ? null : h('span', { class: 'ellipsis', title: playedTip }, played)),
           playButton(inst, 'sm')));
-    }));
+    });
   }
   view().replaceChildren(h('div', { class: 'page page-full' }, head, body));
 }

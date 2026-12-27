@@ -5,6 +5,7 @@ const path = require('path');
 const { readJson, writeJson } = require('./util');
 const { searchAll } = require('./sources');
 const fit = require('./content/fit');
+const { SharedLookups } = require('./content/sharedlookups');
 
 const UPDATES_TTL = 4 * 60 * 60 * 1000; // re-check mod updates at most every 4 hours
 const POPULAR_TTL = 6 * 60 * 60 * 1000;
@@ -150,17 +151,19 @@ class Home {
         const packs2 = {};
         let failures = 0;
         const list = await this.instances.list();
+        const shared = new SharedLookups(this.sources); // every mod and pack is looked up once, however many instances have it
+        await shared.prepare(this.instances, list);
         for (const inst of list) {
           if (this.packs) {
             // Old installs get their pack labels first, so the pack's own mods aren't counted as updates.
             try { if (await this.packs.needsLabels(inst.id)) await this.packs.label(inst.id); } catch { /* counted as before */ }
-            try { const u = await this.packs.checkUpdate(inst.id); if (u) packs[inst.id] = cachedUpdate(u); } catch { /* the mod check below decides about failures */ }
+            try { const u = await this.packs.checkUpdate(inst.id, shared); if (u) packs[inst.id] = cachedUpdate(u); } catch { /* the mod check below decides about failures */ }
           }
           if (this.second && inst.pack2) {
-            try { const u = await this.second.checkUpdate(inst.id); if (u) packs2[inst.id] = { ...cachedUpdate(u), projectId: String(inst.pack2.projectId) }; } catch { /* same */ }
+            try { const u = await this.second.checkUpdate(inst.id, shared); if (u) packs2[inst.id] = { ...cachedUpdate(u), projectId: String(inst.pack2.projectId) }; } catch { /* same */ }
           }
           try {
-            const ups = await this.content.checkUpdates(inst.id);
+            const ups = await this.content.checkUpdates(inst.id, shared);
             const n = ups.filter((u) => !u.error).length;
             if (n) byInstance[inst.id] = n;
             if (ups.some((u) => u.error)) failures++;

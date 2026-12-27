@@ -668,8 +668,8 @@ class ContentManager {
     return res;
   }
 
-  /** Finds newer compatible versions for everything that came from Modrinth or CurseForge. */
-  async checkUpdates(instId) {
+  /** Finds newer compatible versions for everything that came from Modrinth or CurseForge. sources: a SharedLookups when many instances are checked at once. */
+  async checkUpdates(instId, sources = this.sources) {
     const inst = await this.instances.get(instId);
     const all = [];
     for (const t of Object.keys(TYPE_DIR)) {
@@ -688,7 +688,7 @@ class ContentManager {
       try {
         const hashes = items.map((i) => idx.files[i.file].sha1);
         let installed = {};
-        try { installed = await this.sources.modrinth.versionsByHash(hashes); } catch { /* without it the loader check is skipped */ }
+        try { installed = await sources.modrinth.versionsByHash(hashes); } catch { /* without it the loader check is skipped */ }
         // Other kinds of content have their own "loader" (minecraft = resource pack, datapack...), so ask for the same kind as the installed file.
         const groups = new Map();
         for (const i of items) {
@@ -699,7 +699,7 @@ class ContentManager {
         }
         const latest = {};
         for (const [key, list] of groups) {
-          Object.assign(latest, await this.sources.modrinth.latestByHash(list.map((i) => idx.files[i.file].sha1), {
+          Object.assign(latest, await sources.modrinth.latestByHash(list.map((i) => idx.files[i.file].sha1), {
             loaders: t === 'mod' ? loaders : (key ? key.split(',') : undefined), gameVersions: [inst.mcVersion],
           }));
         }
@@ -715,9 +715,9 @@ class ContentManager {
 
     // CurseForge: latestFilesIndexes gives the newest file per game version + loader.
     const cfItems = all.filter((i) => i.source === 'curseforge' && !i.pinned && i.projectId);
-    if (cfItems.length && this.sources.curseforge.configured()) {
+    if (cfItems.length && sources.curseforge.configured()) {
       try {
-        const mods = new Map((await this.sources.curseforge.mods(cfItems.map((i) => i.projectId))).map((m) => [String(m.id), m]));
+        const mods = new Map((await sources.curseforge.mods(cfItems.map((i) => i.projectId))).map((m) => [String(m.id), m]));
         const wanted = [];
         for (const i of cfItems) {
           const m = mods.get(String(i.projectId));
@@ -730,14 +730,14 @@ class ContentManager {
             wanted.push({ item: i, fileId: best.fileId, project: m, currentReleaseType: mine ? CF_RELEASE[mine.releaseType] : undefined });
           }
         }
-        const files = new Map((await this.sources.curseforge.files(wanted.map((w) => w.fileId))).map((f) => [f.id, f]));
+        const files = new Map((await sources.curseforge.files(wanted.map((w) => w.fileId))).map((f) => [f.id, f]));
         for (const w of wanted) {
           const v = files.get(w.fileId);
           if (v && sameVariant({ versionNumber: w.item.versionName }, v)) updates.push({ file: w.item.file, title: w.item.title, icon: w.item.icon, type: w.item.type, source: 'curseforge', current: w.item.versionName, currentVersionId: w.item.versionId, currentReleaseType: w.currentReleaseType, projectId: w.item.projectId, next: v.versionNumber, version: v, project: w.project });
         }
       } catch (e) { updates.push({ error: siteError('CurseForge', e) }); }
     }
-    try { await this.checkRemoved(instId); } catch { /* the badges stay as they were; updates still show */ }
+    try { await this.checkRemoved(instId, sources); } catch { /* the badges stay as they were; updates still show */ }
     return updates;
   }
 
@@ -747,7 +747,7 @@ class ContentManager {
    * A file is only flagged when the platform answered and left that id out; a failed request changes nothing.
    * Covers every linked file, including a pack's own (those can't be updated one by one, but they can be turned off).
    */
-  async checkRemoved(instId) {
+  async checkRemoved(instId, sources = this.sources) {
     const idx = await this.instances.readIndex(instId);
     const linked = Object.entries(idx.files).filter(([, e]) => (e.source === 'modrinth' || e.source === 'curseforge') && e.versionId != null && e.projectId != null);
     const gone = {};
@@ -757,10 +757,10 @@ class ContentManager {
       try {
         const ids = [...new Set(mr.map(([, e]) => String(e.versionId)))];
         const have = new Set();
-        for (let i = 0; i < ids.length; i += 100) for (const v of await this.sources.modrinth.versionsById(ids.slice(i, i + 100))) have.add(String(v.id));
+        for (let i = 0; i < ids.length; i += 100) for (const v of await sources.modrinth.versionsById(ids.slice(i, i + 100))) have.add(String(v.id));
         const missing = mr.filter(([, e]) => !have.has(String(e.versionId)));
         const projects = missing.length
-          ? new Set((await this.sources.modrinth.projects([...new Set(missing.map(([, e]) => e.projectId))])).map((p) => String(p.id)))
+          ? new Set((await sources.modrinth.projects([...new Set(missing.map(([, e]) => e.projectId))])).map((p) => String(p.id)))
           : new Set();
         for (const [rel, e] of mr) {
           checked.add(rel);
@@ -769,12 +769,12 @@ class ContentManager {
       } catch { /* try again at the next check */ }
     }
     const cf = linked.filter(([, e]) => e.source === 'curseforge');
-    if (cf.length && this.sources.curseforge.configured()) {
+    if (cf.length && sources.curseforge.configured()) {
       try {
-        const have = new Set((await this.sources.curseforge.files([...new Set(cf.map(([, e]) => e.versionId))])).map((v) => String(v.id)));
+        const have = new Set((await sources.curseforge.files([...new Set(cf.map(([, e]) => e.versionId))])).map((v) => String(v.id)));
         const missing = cf.filter(([, e]) => !have.has(String(e.versionId)));
         const projects = missing.length
-          ? new Set((await this.sources.curseforge.mods([...new Set(missing.map(([, e]) => e.projectId))])).map((m) => String(m.id)))
+          ? new Set((await sources.curseforge.mods([...new Set(missing.map(([, e]) => e.projectId))])).map((m) => String(m.id)))
           : new Set();
         for (const [rel, e] of cf) {
           checked.add(rel);
