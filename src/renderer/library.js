@@ -2,6 +2,25 @@
 // The Library page (instance cards). Plain script: shares one global scope with the other src/renderer files (load order is in index.html).
 
 // ---------------------------------------------------------------- library
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
+/** The orders offered in the Library. Instances that tie stay in the order they come in: last played first. */
+const LIBRARY_SORTS = {
+  played: { label: 'Last played' },
+  name: { label: 'Name', compare: (a, b) => byName(a.name, b.name) },
+  version: { label: 'Minecraft version', compare: (a, b) => byName(b.mcVersion, a.mcVersion) }, // newest first
+  playtime: { label: 'Playtime', compare: (a, b) => (b.playtimeMs || 0) - (a.playtimeMs || 0) },
+};
+let libraryQuery = ''; // kept while Junction is open, so a redraw or a look at an instance doesn't lose it
+
+/** The instances that have every typed word somewhere in their name, loader, Minecraft version, modpack or group. */
+function searchLibrary(list, query) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return list.filter((i) => {
+    const text = [i.name, instSubtitle(i), i.pack?.name, i.pack2?.name, i.group].filter(Boolean).join(' ').toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
+}
+
 async function renderLibrary(_p, token) {
   const [list, badges, added] = await Promise.all([call('inst:list'), call('home:badges').catch(() => ({})), call('inst:addedCounts').catch(() => ({}))]); // badges: cached update info, no network
   if (stale(token)) return;
@@ -12,6 +31,7 @@ async function renderLibrary(_p, token) {
     h('button', { class: 'btn', type: 'button', onclick: (e) => importMenu(e.currentTarget) }, icon('login'), 'Import'),
     h('button', { class: 'btn primary', type: 'button', onclick: () => newInstanceDialog() }, icon('plus'), 'New instance'));
   let body;
+  let toolbar = null;
   if (!list.length) {
     body = h('div', { class: 'empty' },
       h('h2', null, 'No instances yet'),
@@ -21,9 +41,10 @@ async function renderLibrary(_p, token) {
         h('button', { class: 'btn lg', type: 'button', onclick: () => go('browse', { type: 'modpack' }) }, icon('box'), 'Browse modpacks'),
         h('button', { class: 'btn lg', type: 'button', onclick: () => importFromLaunchers() }, icon('login'), 'Import from another launcher')));
   } else {
-    body = libraryGroups(list, (inst) => {
+    const sortBy = () => (LIBRARY_SORTS[state.settings?.librarySort] ? state.settings.librarySort : 'played');
+    const groups = libraryGroups(list, (inst) => {
       const chips = [updateBadge(inst.id, badges[inst.id]), inst.pack ? sourceBadge(inst.pack.source === 'file' ? 'file' : inst.pack.source) : null, addedBadge(inst, added[inst.id])].filter(Boolean);
-      const played = inst.lastPlayed ? agoShort(inst.lastPlayed) : 'Never played';
+      const played = !inst.lastPlayed ? 'Never played' : sortBy() === 'playtime' ? `${fmtDuration(inst.playtimeMs)} played` : agoShort(inst.lastPlayed);
       const playedTip = inst.lastPlayed ? `Last played ${ago(inst.lastPlayed)}` : '';
       const crowded = chips.length >= 2; // with several chips the played text moves up under the name, so nothing in the footer is cut off
       const sub = crowded ? `${instSubtitle(inst)} · ${played}` : instSubtitle(inst);
@@ -37,9 +58,34 @@ async function renderLibrary(_p, token) {
             ...chips,
             crowded ? null : h('span', { class: 'ellipsis', title: playedTip }, played)),
           playButton(inst, 'sm')));
+    }, () => {
+      const found = searchLibrary(list, libraryQuery);
+      const { compare } = LIBRARY_SORTS[sortBy()];
+      return { items: compare ? found.sort(compare) : found, searching: Boolean(libraryQuery.trim()) };
     });
+    body = groups.el;
+    if (list.length > 1) {
+      const count = h('span', { class: 'hint' });
+      const redraw = () => {
+        count.textContent = libraryQuery.trim() ? `${searchLibrary(list, libraryQuery).length} of ${list.length}` : '';
+        groups.draw();
+      };
+      toolbar = h('div', { class: 'toolbar' },
+        h('div', { class: 'search', style: { maxWidth: '320px' } }, icon('search'),
+          h('input', { type: 'search', id: 'lib-search', value: libraryQuery, placeholder: 'Search your instances', 'aria-label': 'Search your instances', oninput: (e) => { libraryQuery = e.target.value; redraw(); } })),
+        h('label', { class: 'group-by' }, 'Sort by',
+          select(Object.entries(LIBRARY_SORTS).map(([value, s]) => ({ value, label: s.label })), sortBy(), (v) => {
+            state.settings = Object.assign(state.settings || {}, { librarySort: v });
+            call('settings:set', { librarySort: v }).catch((e) => toast(e.message, 'error'));
+            redraw();
+          })),
+        count);
+      redraw();
+    } else if (libraryQuery) { libraryQuery = ''; groups.draw(); } // no search box to clear it with
   }
-  view().replaceChildren(h('div', { class: 'page page-full' }, head, body));
+  const typing = document.activeElement?.id === 'lib-search' ? document.activeElement.selectionStart : null; // the page also redraws by itself, e.g. when a game stops
+  view().replaceChildren(h('div', { class: 'page page-full' }, head, toolbar, body));
+  if (typing !== null && toolbar) { const box = $('#lib-search'); box.focus(); box.setSelectionRange(typing, typing); }
 }
 
 function importMenu(anchor) {

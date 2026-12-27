@@ -141,3 +141,52 @@ test('Move to group… picks a group, and picking it again means none; Remove gr
   await l.page.settle();
   assert.deepEqual(l.asked().at(-1), ['group:remove', 'Packs']);
 });
+
+test('Library: search looks at name, loader, version, pack and group; it opens folded groups and keeps its text', async () => {
+  const list = [inst('Alpha', 'Packs'), { ...inst('Beta'), pack: { name: 'Lantern', source: 'modrinth' } }, { ...inst('Gamma', 'Packs'), mcVersion: '26.1.2' }];
+  const l = await library(list, { libraryGroupsCollapsed: ['packs'] });
+  const search = async (q) => { const b = l.page.document.querySelector('#lib-search'); b.value = q; await b.fire('input'); };
+  await search('packs 1.21');
+  assert.deepEqual(l.sections(), [['Packs', '1', 'Alpha']]);
+  assert.equal(l.page.all('.cg-toggle')[0].disabled, true);
+  assert.match(l.page.document.querySelector('.toolbar').textContent, /1 of 3/);
+  await search('LANTERN');
+  assert.deepEqual(l.sections(), [['No group', '1', 'Beta']]);
+  await search('nothing like this');
+  assert.match(l.page.document.querySelector('#view').textContent, /No instance matches that/);
+  await search('gam');
+  await l.page.run('renderLibrary({}, 1)'); // the page redraws by itself, for example when a game stops
+  assert.equal(l.page.document.querySelector('#lib-search').value, 'gam');
+  assert.deepEqual(l.sections(), [['Packs', '1', 'Gamma']]);
+  // Remove group speaks of all its instances, not only the ones found.
+  await l.page.all('.lib-group-head')[0].fire('contextmenu', { clientX: 5, clientY: 5 });
+  l.page.button('Remove group').click();
+  await l.page.settle();
+  assert.match(l.page.text(), /Its 2 instances move/);
+  await l.page.button('Cancel').click();
+  await search('');
+  assert.deepEqual(l.sections(), [['Packs', '2'], ['No group', '1', 'Beta']], 'folded again');
+  assert.deepEqual(l.asked(), [], 'searching saves nothing');
+});
+
+test('Library: sorting by name, version and playtime works inside groups and is remembered', async () => {
+  const list = [{ ...inst('Pack 10', 'G'), playtimeMs: 60000, lastPlayed: 1 }, { ...inst('Pack 2', 'G'), mcVersion: '26.1.2' }, { ...inst('alpha'), mcVersion: '1.8.9' }, { ...inst('Zeta', 'G'), mcVersion: '1.9', playtimeMs: 7200000, lastPlayed: 1 }];
+  const l = await library(list);
+  const names = () => l.page.all('.c-name').map((c) => c.textContent);
+  const pick = async (v) => { const s = l.page.all('select')[0]; s.value = v; await s.fire('change'); };
+  assert.deepEqual(names(), ['Pack 10', 'Pack 2', 'Zeta', 'alpha'], 'last played: the order the list comes in');
+  await pick('name');
+  assert.deepEqual(names(), ['Pack 2', 'Pack 10', 'Zeta', 'alpha']);
+  await pick('version');
+  assert.deepEqual(names(), ['Pack 2', 'Pack 10', 'Zeta', 'alpha']);
+  await pick('playtime');
+  assert.deepEqual(names(), ['Zeta', 'Pack 10', 'Pack 2', 'alpha']);
+  assert.match(l.page.all('.card')[0].textContent, /2 h 0 min played/);
+  assert.deepEqual(l.asked().at(-1), ['settings:set', { librarySort: 'playtime' }]);
+  assert.equal((await library(list, l.state.settings)).page.all('select')[0].value, 'playtime');
+  await pick('played');
+  assert.deepEqual(names(), ['Pack 10', 'Pack 2', 'Zeta', 'alpha']);
+  const { ctx } = await core([]);
+  await ctx.settings.update({ librarySort: 'colour' });
+  assert.equal(ctx.settings.get('librarySort'), 'played');
+});

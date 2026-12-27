@@ -26,30 +26,35 @@ async function groupsChanged() {
   view().scrollTop = top;
 }
 
-/** The cards of the Library: one plain grid, or a foldable section per group. card(inst) draws one card. */
-function libraryGroups(list, card) {
+/**
+ * The cards of the Library: one plain grid, or a foldable section per group. card(inst) draws one card.
+ * shown() says what to show: { items, searching }; while searching, every group with a match is open. Returns { el, draw }.
+ */
+function libraryGroups(list, card, shown = () => ({ items: list, searching: false })) {
   const box = h('div');
   const folded = new Set(state.settings?.libraryGroupsCollapsed || []);
   const draw = () => {
-    const sections = librarySections(list);
-    if (sections.length === 1 && !sections[0].name) { box.replaceChildren(h('div', { class: 'grid' }, list.map(card))); return; }
+    const { items, searching } = shown();
+    const all = librarySections(list);
+    if (!items.length) { box.replaceChildren(h('div', { class: 'empty' }, h('h2', null, 'No instance matches that'), h('div', null, 'Try part of its name, a Minecraft version, a loader or a group.'))); return; }
+    if (all.length === 1 && !all[0].name) { box.replaceChildren(h('div', { class: 'grid' }, items.map(card))); return; }
     const toggle = (s) => {
       if (folded.has(s.key)) folded.delete(s.key); else folded.add(s.key);
-      const patch = { libraryGroupsCollapsed: sections.map((x) => x.key).filter((k) => folded.has(k)) }; // groups that are gone are forgotten
+      const patch = { libraryGroupsCollapsed: all.map((x) => x.key).filter((k) => folded.has(k)) }; // groups that are gone are forgotten
       state.settings = Object.assign(state.settings || {}, patch);
       call('settings:set', patch).catch((e) => toast(e.message, 'error'));
       draw();
     };
-    box.replaceChildren(...sections.map((s) => {
-      const shut = folded.has(s.key);
+    box.replaceChildren(...librarySections(items).map((s) => {
+      const shut = !searching && folded.has(s.key);
       const menu = (anchor) => popupMenu(anchor, [
         { label: 'Edit group…', icon: 'edit', onClick: () => groupDialog(s.name) },
-        { label: 'Remove group', icon: 'x', onClick: () => removeGroup(s) },
+        { label: 'Remove group', icon: 'x', onClick: () => removeGroup(all.find((x) => x.key === s.key)) },
       ]);
       const playing = shut && s.items.some((i) => state.running.get(i.id) === 'running');
       return h('section', { class: 'lib-group' },
         h('div', { class: `lib-group-head cgroup${shut ? ' folded' : ''}`, oncontextmenu: s.name ? (e) => { e.preventDefault(); menu(pointAnchor(e.clientX, e.clientY)); } : null },
-          h('button', { class: 'cg-toggle', type: 'button', 'aria-expanded': String(!shut), title: shut ? 'Show this group' : 'Fold this group', onclick: () => toggle(s) },
+          h('button', { class: 'cg-toggle', type: 'button', 'aria-expanded': String(!shut), disabled: searching, title: searching ? 'Groups stay open while you search' : shut ? 'Show this group' : 'Fold this group', onclick: () => toggle(s) },
             icon('chevronDown', 16),
             h('span', { class: 'cg-label ellipsis' }, s.name || 'No group'),
             h('span', { class: 'count' }, String(s.items.length)),
@@ -59,7 +64,7 @@ function libraryGroups(list, card) {
     }));
   };
   draw();
-  return box;
+  return { el: box, draw };
 }
 
 /** The instances stay; they only move to "No group". */
