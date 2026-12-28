@@ -1,0 +1,3 @@
+# Unix line endings in every clone, also on Windows. Some tests read the source files and look for \n.
+# Git recognises pictures and other binary files by itself and leaves them alone.
+* text=auto eol=lf
