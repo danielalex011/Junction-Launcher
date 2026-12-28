@@ -40,6 +40,13 @@ const SCENES = [
     js: "call('inst:list').then((l) => go('instance', { id: l.find((i) => /Lantern/.test(i.name)).id, tab: 'content' }))",
   },
   {
+    name: 'crash-assistant', wait: 1000,
+    js: `(async () => {
+      await go('instance', { id: (await call('inst:list')).find((i) => i.name === 'Fabric 26.1.2').id, tab: 'logs' });
+      (await until(() => document.querySelector('.crash-card details'), 10000)).open = true;
+    })()`,
+  },
+  {
     name: 'review-all', wait: 500,
     js: `(async () => {
       await go('home');
@@ -72,7 +79,16 @@ const SCENES = [
       i.dispatchEvent(new Event('input', { bubbles: true }));
     })()`,
   },
-  { name: 'settings', wait: 2000, js: "go('settings', { tab: 'storage' })" },
+  {
+    name: 'settings', wait: 1000,
+    // The free space is this PC's own, so made-up numbers go in its place.
+    js: `(async () => {
+      await go('settings', { tab: 'storage' });
+      const text = await until(() => [...document.querySelectorAll('.hint')].find((x) => / free of /.test(x.textContent)), 10000);
+      text.textContent = '320 GB free of 500 GB (64%)';
+      text.closest('.section').querySelector('.bar i').style.width = '36%';
+    })()`,
+  },
   { name: 'appearance', wait: 2500, js: "go('settings', { tab: 'appearance' })" },
   {
     name: 'new-instance', wait: 500,
@@ -94,6 +110,13 @@ const SCENES = [
     })()`,
   },
 ];
+
+// Run once before the pictures and not kept: Home's first check for updates and popular modpacks finishes here, so no picture shows it half done.
+const WARM_UP = `(async () => {
+  await go('home');
+  await sleep(1000);
+  await until(() => !/Checking|Loading popular/.test(document.body.innerText), 45000);
+})()`;
 
 /** Runs in the page before each scene: replaces local paths and the demo account name, now and whenever the page changes. */
 function scrubJs(paths) {
@@ -170,18 +193,21 @@ function runElectron({ env, userData, label }) {
     ['DemoPlayer', 'Player'],
   ].flatMap(([from, to]) => (from ? [[from, to], [from.replace(/\\/g, '/'), to]] : []));
 
+  const shoot = (s, file) => runElectron({
+    label: s.name, userData,
+    env: {
+      ...env, JUNCTION_SCREENSHOT: file, JUNCTION_SCREENSHOT_SIZE: `${WIDTH}x${HEIGHT}`, JUNCTION_SCREENSHOT_DELAY: '3500',
+      JUNCTION_SCREENSHOT_WAIT: String(s.wait), JUNCTION_SCREENSHOT_JS: `${scrubJs(paths)}\n${s.js}`,
+    },
+  });
+  await shoot({ name: 'warm-up', wait: 1000, js: WARM_UP }, path.join(tmp, 'warm-up.png'));
+
   let failed = 0;
   for (const s of scenes) {
     const file = path.join(outDir, `${s.name}.png`);
     fs.rmSync(file, { force: true });
     process.stdout.write(`${s.name}… `);
-    await runElectron({
-      label: s.name, userData,
-      env: {
-        ...env, JUNCTION_SCREENSHOT: file, JUNCTION_SCREENSHOT_SIZE: `${WIDTH}x${HEIGHT}`, JUNCTION_SCREENSHOT_DELAY: '3500',
-        JUNCTION_SCREENSHOT_WAIT: String(s.wait), JUNCTION_SCREENSHOT_JS: `${scrubJs(paths)}\n${s.js}`,
-      },
-    });
+    await shoot(s, file);
     await sleep(500);
     const size = fs.existsSync(file) ? pngSize(file) : null;
     if (!size || size.width !== WIDTH || size.height !== HEIGHT) { failed++; console.log(size ? `wrong size ${size.width}x${size.height}` : 'NOT SAVED'); } else console.log(`${size.width}x${size.height}, ${Math.round(fs.statSync(file).size / 1024)} KB`);

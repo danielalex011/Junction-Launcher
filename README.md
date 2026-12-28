@@ -58,6 +58,14 @@ Before you press Play, Junction reads what the mods say they need. If a library 
 
 <img src="docs/screenshots/modpack-content.png" alt="A linked modpack's content list: files from the pack, files added by the player, a changed file">
 
+### When the game crashes
+
+The **Crash Assistant** reads the crash report and the log on your PC and tells you the most likely cause in plain words, how sure it is, and what to do about it. If a mod changed since the game last ran without crashing, it says so, and can often take you back to the version that worked. **Copy summary** gives you text to paste when you ask for help, with usernames, tokens and IDs left out.
+
+When the logs don't give a clear answer, **Find the culprit** helps you test: Junction turns off half the mods, you press Play and say whether it crashed, and it repeats until one mod is left. You can stop at any time, and your mods are turned back on.
+
+<img src="docs/screenshots/crash-assistant.png" alt="The Crash Assistant card: the mod update that caused a crash, with a button to go back to the older version">
+
 ### Updates you control
 
 Check both sites for updates, then review them first. Pick the exact version for each mod (not just the newest), skip any of them, pin a version so it's never offered again, and undo the whole update if something breaks. "Review all" does this for every instance in one window.
@@ -66,9 +74,15 @@ Check both sites for updates, then review them first. Pick the exact version for
 
 ### Everything you play, in one place
 
-Your instances live in the Library, each a normal Minecraft folder. Bring over instances from the Modrinth App, the CurseForge app, Prism/PolyMC, GDLauncher, ATLauncher and the official Minecraft Launcher (the originals are only read, never changed), copy worlds and settings between instances, and export any instance as a Modrinth `.mrpack` or a CurseForge `.zip`.
+Your instances live in the Library, each a normal Minecraft folder. Search and sort them, put them in groups you can fold away, and drag a card to move it to another group. Give each one its own picture: a pixel symbol on a colour, or an image of yours.
+
+Bring over instances from the Modrinth App, the CurseForge app, Prism/PolyMC, GDLauncher, ATLauncher and the official Minecraft Launcher (the originals are only read, never changed), copy worlds and settings between instances, and export any instance as a Modrinth `.mrpack` or a CurseForge `.zip`.
 
 <img src="docs/screenshots/library.png" alt="The Library: a grid of instances with their loaders, Minecraft versions and Play buttons">
+
+### Look after your worlds
+
+Every instance has a **Worlds** tab. It warns you when a world was saved in a different Minecraft version, and lists the mods the world uses (as far as the world records them), so you see what is missing before you open it. You can also back up a world as a zip and turn its data packs on or off.
 
 ### Quick search
 
@@ -120,10 +134,13 @@ Junction is **pre-release**. Expect a few rough edges, and please report anythin
 
 ## Publishing a release (maintainer notes)
 
-1. Bump `version` in `package.json`, run `npm test`, commit and push to `main`.
-2. Close Junction, then `npm run dist:win`. This builds into `dist/` and never uploads anything (`--publish never`).
-3. On GitHub create a release: tag `v<version>` on `main`, title `Junction <version>`, tick **Pre-release** while Junction is pre-release (installed copies still see it: they accept pre-releases while the app is 0.x).
-4. Upload exactly these five files from `dist/`, and nothing else:
+1. Look up the latest release on the [Releases page](https://github.com/danielalex011/Junction-Launcher/releases), and make sure `version` in `package.json` is the next number after it.
+2. Settle the list of changes. From here on, new ideas go in the next version.
+3. Run `npm test`, commit and push to `main`.
+4. Clone the repository from GitHub into a temporary folder and run `npm ci` and `npm test` there. Build only if everything passes.
+5. Close Junction, then run `npm run dist:win` in your normal folder (the one with `build-config.json`), on the commit you just tested and with nothing uncommitted. This builds into `dist/` and never uploads anything (`--publish never`).
+6. On GitHub create a release: tag `v<version>` on `main`, title `Junction <version>`, tick **Pre-release** while Junction is pre-release (installed copies still see it: they accept pre-releases while the app is 0.x).
+7. Upload exactly these five files from `dist/`, and nothing else:
    - `Junction-<version>-win-x64.exe` (the installer, and the file installed copies download)
    - `Junction-<version>-win-x64.exe.blockmap` (lets installed copies download only what changed)
    - `latest.yml` (the update feed: version, file name and SHA-512 checksum of the installer)
@@ -131,7 +148,7 @@ Junction is **pre-release**. Expect a few rough edges, and please report anythin
    - `Junction-<version>-win-x64.zip`
 
    `latest.yml` and the installer must come from the **same** build: if you rebuild, upload all of them again. Installed copies refuse a download that doesn't match the checksum in `latest.yml`.
-5. Only the `.exe` build updates itself. The `.msi`, the zip and dev builds show "New versions are on the Releases page".
+8. Only the `.exe` build updates itself. The `.msi`, the zip and dev builds show "New versions are on the Releases page".
 
 ## Building from source
 
@@ -142,7 +159,7 @@ npm install
 npm start            # run from source
 npm test             # run the test suite (simulated network, never the real APIs)
 npm run screenshots  # re-make the pictures in docs/screenshots/ from demo data
-npm run dist:win     # Windows installer + portable zip (build on Windows)
+npm run dist:win     # Windows installers (.exe, .msi) + portable zip (build on Windows)
 npm run dist:mac     # macOS .dmg
 npm run dist:linux   # Linux AppImage
 ```

@@ -17,7 +17,7 @@ npm install          # once
 npm start            # run the app from source
 npm test             # node:test suites in test/*.test.js — must pass before every commit
 npm run test:quiet   # same suites, prints only failures + one pass/fail line (use this one)
-npm run dist:win     # dist/Junction-<version>-win-x64.zip + NSIS installer (run on Windows)
+npm run dist:win     # release build into dist/: .exe installer, .msi and .zip (run on Windows; first see Before a release)
 npm run deploy:dev   # fast build (no zip/installer) into the dev folder + desktop shortcut; see Conventions
 ```
 
@@ -25,6 +25,13 @@ npm run deploy:dev   # fast build (no zip/installer) into the dev folder + deskt
 - To test a build, the maintainer unzips `dist/Junction-<version>-win-x64.zip` into a separate folder outside the repo. His instances live in `%APPDATA%\Junction\data`, not in that folder.
 
 - `npm run vendor` re-copies the skinview3d bundle and the licenses of the code inside it (skinview3d, three.js, skinview-utils) from node_modules into src/renderer/vendor/. Run it when the skinview3d version changes. Keep the LICENSE files there: MIT requires them to ship with the bundle (electron-builder's `src/**/*` already includes them).
+
+## Before a release
+
+1. Check the latest release on GitHub before choosing the version number.
+2. Ask the maintainer to confirm that the list of changes is final. Don't start the release build before he says yes. New ideas after that go in the next version.
+3. After he has pushed, clone the repo from GitHub into a temp folder and run `npm ci` and `npm test` there.
+4. Only if everything passes, run `npm run dist:win` in the normal repo folder (the clone has no `build-config.json`), with a clean tree on the same commit. Then follow "Publishing a release" in README.md.
 
 ## Layout
 
@@ -94,7 +101,7 @@ Data flow for a feature: core function → `handle('x:y', …)` in main.js → `
 
 ## Working cheaply
 
-- Run `npm run test:quiet`, not `npm test`.
+- Run `npm run test:quiet`, not `npm test` (the clone check before a release does use `npm test`).
 - `grep` first, then read only the functions you need (Read with offset/limit); don't open whole files.
 - Screenshots only for visual changes; text checks (`read_page`, CDP `innerText`) otherwise.
 - Pipe long build output through `tail`.

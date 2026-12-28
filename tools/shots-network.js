@@ -3,6 +3,7 @@
 // which stays as it is for the tests, ui-check and offline UI work, and changes just what the pictures show:
 //   - every mod in the update review gets a believable newer version (not a lower one), mostly releases, one beta;
 //   - Home's popular modpacks are made-up packs with real-looking authors and one-line pitches; one is on both sites;
+//   - the demo mods' versions count as still published;
 //   - the demo author on "Twin Pack" gets a proper name and pitch.
 // Needs JUNCTION_SHOTS_HASHES: the sha1 -> Modrinth project id file that tools/seed-shots.js writes.
 const fs = require('fs');
@@ -83,6 +84,14 @@ module.exports = async (url, opts = {}) => {
   }
   const pv = url.match(/^https:\/\/api\.modrinth\.com\/v2\/project\/([^/?]+)\/version/);
   if (pv && NEWER[decodeURIComponent(pv[1])]) return json(versionsOf(decodeURIComponent(pv[1])));
+
+  // The demo mods' made-up version ids ("sodium-v") exist, or the instance page says the files were removed from Modrinth.
+  const ids = url.match(/^https:\/\/api\.modrinth\.com\/v2\/versions\?ids=([^&]*)/);
+  if (ids) {
+    const known = await base(url, opts).then((r) => (r.ok ? r.json() : [])).catch(() => []);
+    const demo = JSON.parse(decodeURIComponent(ids[1])).filter((id) => /-v$/.test(id) && !known.some((v) => v.id === id));
+    return json([...known, ...demo.map((id) => ({ ...versionsOf('AANobbMI')[0], id }))]);
+  }
 
   // Modpack lists: Home's popular row has no search text; Browse's "twin" search keeps the mock's answer, retouched.
   if (url.startsWith('https://api.modrinth.com/v2/search') && url.includes('project_type%3Amodpack')) {

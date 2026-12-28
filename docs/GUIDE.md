@@ -28,7 +28,7 @@ If you have never used a launcher before: **sign in, make an instance, press Pla
 | --- | --- |
 | **Search (Ctrl+K)** | Finds your instances, mods and settings from anywhere. Type a few letters and press Enter. |
 | **Home** | Your recent instances, an updates bar and popular modpacks. |
-| **Library** | All your instances. **New instance** makes one; **Import** brings in instances from other launchers. |
+| **Library** | All your instances, with search, sorting and groups. **New instance** makes one; **Import** brings in instances from other launchers. |
 | **Browse** | Search mods, modpacks, resource packs, shaders and data packs. |
 | **Skins** | Change your skin and cape. |
 | **Settings** | Memory, Java, themes, downloads and more. |
@@ -55,8 +55,25 @@ Click the account at the bottom left and choose **Add Microsoft account**. You s
 - **Start from:** *Blank*, a *Template* you saved before, or a *Modpack + template*.
 - **Mod loader:** a one-line hint under the buttons tells you what each one is.
 - **Minecraft version** and **Loader version:** the newest is picked for you.
+- **The picture** next to the name: click it to choose another one (see [Instance pictures](#instance-pictures)).
 
 Press **Create**, then **Play** on its card. The first launch downloads the game and the right Java by itself, so it takes a few minutes.
+
+---
+
+## Your Library
+
+<img src="screenshots/library.png" alt="The Library, with instances in groups" width="760">
+
+With two or more instances you can tidy up:
+
+- **Search** by name, loader, Minecraft version, modpack or group.
+- **Sort by** last played, name, Minecraft version or playtime.
+- **New group** puts the instances you tick under one heading. Click a heading to fold it. To move an instance, drag its card to another group, or right-click it and choose **Move to group…**. Removing a group never deletes its instances.
+
+### Instance pictures
+
+Click the picture at the top of an instance's page, or drop an image on it. Pick a pixel **Symbol** and a background colour, use **Your picture** (PNG, JPG, WebP or GIF, up to 5 MB, cropped to a square), or just the first **Letter** of the name. An instance made from a modpack can go back to the pack's own picture.
 
 ---
 
@@ -80,6 +97,19 @@ Click an instance card to open it. The **Content** tab lists everything installe
 - The switch on a row turns a mod off without deleting it.
 - A padlock means the file belongs to the modpack: it changes only when the pack updates.
 - **Check for updates** looks at both sites. **Add mods** and **Add files** put more in.
+
+---
+
+## Your worlds
+
+The **Worlds** tab of an instance lists its worlds, last played first. Click one to see more:
+
+- **Version warning:** if the world was saved in another Minecraft version, Junction says what opening it here can do.
+- **Mods this world uses:** which ones are installed, turned off or missing. Forge and NeoForge worlds keep a full list; with Fabric and Quilt only mods that add game content can be seen. If the world was saved in the same Minecraft version, Junction can install missing mods it finds on Modrinth.
+- **Data packs:** turn the world's own packs on or off. Packs that change world generation stay on, to protect the world.
+- **Back up** saves the world as a zip. To restore it, unzip it into the saves folder.
+
+Close the game before you change data packs or make a backup.
 
 ---
 
@@ -135,10 +165,20 @@ Your instances, accounts and settings live in `%APPDATA%\Junction\data`. Delete 
 
 ---
 
+## When the game crashes
+
+<img src="screenshots/crash-assistant.png" alt="The Crash Assistant card in the Logs tab" width="760">
+
+Open the instance's **Logs** tab. The **Crash Assistant** card says what most likely caused the crash and how sure it is, with a button for the fix that makes most sense: go back to the version that worked, turn a mod off, change the memory, and so on. **What the logs say** shows the lines behind the answer, and **Copy summary** copies a short text for asking for help, without usernames, tokens or IDs. The card goes away after the game has run without crashing.
+
+**Find the culprit** is offered when the logs don't point to a clear cause and none of your mods changed since the game last worked. Junction turns off half the mods, you press **Play**, and then you answer whether it crashed. This repeats until one mod is left: that one stays off and the rest are turned back on. If the crash doesn't come from a single mod, Junction tells you. You can stop at any time, and mods from a modpack are only turned off, never removed.
+
+---
+
 ## When something goes wrong
 
 - **A mod does not show up in the game:** check it matches the instance's Minecraft version and mod loader.
-- **The game closes at once:** open the instance's **Logs** tab; the last lines usually say why.
+- **The game closes at once:** open the instance's **Logs** tab and read the Crash Assistant card (see [When the game crashes](#when-the-game-crashes)).
 - **A download failed:** the Activity panel has a **Retry** button. For a broken modpack, open its **⋯** menu and choose **Repair modpack**.
 - **Windows says "Windows protected your PC":** the installer is not code-signed yet. Click **More info, then Run anyway**.
 - **Ask for help:** Settings → About → **Copy debug info** gives you text without passwords or tokens to paste into an issue.
