@@ -328,11 +328,7 @@ function registerIpc() {
     const libraries = culprit.librariesOf(files, { loader: inst.loader?.type, mcVersion: inst.mcVersion, loaderVersion: inst.loader?.version });
     return culprit.startHunt({ mods: items, libraries });
   };
-  const huntToggles = async (id, before, after) => {
-    const { turnOn, turnOff } = culprit.togglesBetween(before, after);
-    if (turnOn.length) await content.setEnabledMany(id, turnOn, true);
-    if (turnOff.length) await content.setEnabledMany(id, turnOff, false);
-  };
+  const huntSetMany = (id) => (files, enabled) => content.setEnabledMany(id, files, enabled);
   handle('hunt:get', async (id) => culprit.loadHunt(instDirOf(id)));
   handle('hunt:preview', async (id) => {
     const inst = await instances.get(id);
@@ -343,26 +339,18 @@ function registerIpc() {
     if (running.has(id)) throw new Error('Close the game first.');
     if (await culprit.loadHunt(instDirOf(id))) throw new Error('A test is already running for this instance.');
     const s = await huntSetup(id);
-    await huntToggles(id, null, s);
-    await culprit.saveHunt(instDirOf(id), s);
-    return s;
+    return culprit.switchHunt(instDirOf(id), null, s, huntSetMany(id));
   });
   handle('hunt:answer', async (id, crashed) => {
     if (running.has(id)) throw new Error('Close the game first.');
     const s = await culprit.loadHunt(instDirOf(id));
     if (!s) throw new Error('There is no test running for this instance.');
-    const next = culprit.answerHunt(s, Boolean(crashed));
-    await huntToggles(id, s, next);
-    await culprit.saveHunt(instDirOf(id), next);
-    return next;
+    if (s.switching) throw new Error('The last step was interrupted. Stop the test to turn every mod back on, then start again.');
+    return culprit.switchHunt(instDirOf(id), s, culprit.answerHunt(s, Boolean(crashed)), huntSetMany(id));
   });
   handle('hunt:stop', async (id) => {
     if (running.has(id)) throw new Error('Close the game first.');
-    const s = await culprit.loadHunt(instDirOf(id));
-    const back = culprit.restoreList(s);
-    if (back.length) await content.setEnabledMany(id, back, true);
-    await culprit.clearHunt(instDirOf(id));
-    return { restored: back.length };
+    return culprit.stopHunt(instDirOf(id), huntSetMany(id));
   });
   // --- memory recommendations (per instance), the pre-launch range check and the Java version presets need
   const memoryInfo = async (inst) => {

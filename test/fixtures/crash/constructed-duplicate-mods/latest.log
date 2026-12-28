@@ -1,0 +1,4 @@
+[12:00:00] [main/INFO]: Loading NeoForge 21.1.80 for Minecraft 1.21.1
+[12:00:02] [main/ERROR]: Found 1 duplicate mods:
+	Mod ID: 'jei' from mod files: jei-1.21.1-neoforge-19.21.0.247.jar, jei-1.21.1-neoforge-19.20.0.241.jar
+[12:00:02] [main/ERROR]: Skipping early mod setup due to previous error

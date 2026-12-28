@@ -1,0 +1,6 @@
+[12:00:01] [main/INFO]: Loading 212 mods
+[12:00:04] [modloading-worker-0/ERROR] [ne.mi.fm.co.ConfigFileTypeHandler/CONFIG]: Failed loading config file create-client.toml of type CLIENT for modid create
+com.electronwill.nightconfig.core.io.ParsingException: Invalid bare key: =
+	at com.electronwill.nightconfig.toml.TomlParser.parse(TomlParser.java:44)
+	at com.electronwill.nightconfig.core.io.ConfigParser.parse(ConfigParser.java:113)
+[12:00:04] [main/FATAL]: Failed to complete lifecycle event CONSTRUCT, 1 errors found

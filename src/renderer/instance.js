@@ -247,7 +247,7 @@ function crashFixButton(instId, crash, f, { primary = false, again = () => {} } 
       done(b, 'Put back');
     }],
     enable: ['power', async (b) => { await call('content:toggle', instId, f.file, true); toast(`${f.title} is on again. Press Play to try again.`, 'good'); done(b, 'Turned on'); }],
-    hunt: ['search', async () => { if (await startCulpritHunt(instId)) again(); }],
+    hunt: ['search', async () => { try { if (await startCulpritHunt(instId)) again(); } catch (e) { again(); throw e; } }], // a failed start can leave a test to stop
     install: ['compass', async () => go('browse', { instanceId: instId, type: 'mod', query: f.query })],
     page: ['external', async () => {
       const inst = await call('inst:get', instId);
@@ -355,7 +355,7 @@ async function startCulpritHunt(instId) {
 function huntCard(instId, hunt, again) {
   const busy = async (btn, fn) => { btn.disabled = true; try { await fn(); } catch (e) { toast(e.message, 'error'); btn.disabled = false; } };
   const button = (label, ico, fn, cls = '') => { const b = h('button', { class: `btn sm ${cls}`.trim(), type: 'button', onclick: () => busy(b, fn) }, ico ? icon(ico, 14) : null, label); return b; };
-  const answer = (crashed) => async () => { await call('hunt:answer', instId, crashed); again(); };
+  const answer = (crashed) => async () => { try { await call('hunt:answer', instId, crashed); } finally { again(); } };
   const stop = button('Stop and turn everything back on', 'x', async () => { const r = await call('hunt:stop', instId); toast(r.restored ? `${r.restored} mods are on again.` : 'The test is stopped.', 'good'); again(); }, 'ghost');
   const playBtn = (label = 'Play') => button(label, 'play', async () => play(await call('inst:get', instId)), 'primary');
   const left = hunt.candidates.length;
@@ -364,7 +364,11 @@ function huntCard(instId, hunt, again) {
   let head;
   let text;
   let actions;
-  if (hunt.phase === 'done' && r?.culprit) {
+  if (hunt.switching) { // a switch that neither finished nor could be undone: an answer now would point at the wrong mod
+    head = 'The test was interrupted';
+    text = 'Junction was closed, or a mod file was in use, while it was turning mods on and off. Stop the test to turn every mod back on, then start again.';
+    actions = [stop];
+  } else if (hunt.phase === 'done' && r?.culprit) {
     const locked = ['pack', 'pack2'].includes(r.layer);
     head = `Found it: ${r.title}`;
     text = `The game works with only ${r.title} turned off, so it is the culprit. It stays off and every other mod is back on.${locked ? ' It belongs to the modpack: it is only turned off, not removed.' : ''} Look for an update, or tell its author about the crash.`;

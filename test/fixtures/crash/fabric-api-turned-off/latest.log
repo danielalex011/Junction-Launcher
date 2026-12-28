@@ -1,0 +1,31 @@
+[19:48:41] [main/INFO]: Loading Minecraft 26.4.1 with Fabric Loader 0.20.1
+[19:48:41] [main/INFO]: Mappings not present!
+[19:48:41] [ForkJoinPool-1-worker-9/WARN]: Mod opticore uses the version v1.1.2.4+26.x-fabric which isn't compatible with Loader's extended semantic version format (Could not parse version number component 'v1'!), SemVer is recommended for reliably evaluating dependencies and prioritizing newer version
+[19:48:41] [main/WARN]: Mod resolution failed
+[19:48:41] [main/INFO]: Immediate reason: [HARD_DEP_NO_CANDIDATE almanac 1.26.11.1 {depends fabric-api @ [*]}, ROOT_FORCELOAD_SINGLE almanac 1.26.11.1]
+[19:48:41] [main/INFO]: Reason: [HARD_DEP almanac 1.26.11.1 {depends fabric-api @ [*]}, HARD_DEP dungeonconfig 1.26.12.1 {depends fabric-api @ [*]}, HARD_DEP betteradvancements 0.6.0.85 {depends fabric-api @ [*]}, HARD_DEP controlling 26.4.1 {depends fabric-api @ [*]}, HARD_DEP entityculling 1.12.3 {depends fabric-api @ [*]}, HARD_DEP hotwire 0.9.8.2-beta.5+mc26.1-26.4 {depends fabric-api @ [*]}, HARD_DEP lambdynlights 4.14.1+26.4 {depends fabric-resource-conditions-api-v1 @ [>=7.0.3+a287670172]}, HARD_DEP letmedespawn 1.26.11.1 {depends fabric-api @ [*]}, HARD_DEP mousetweaks 2.32 {depends fabric-api @ [*]}, HARD_DEP opticore v1.1.2.4+26.x-fabric {depends fabric-api @ [*]}, HARD_DEP particlerain 4.0.5 {depends fabric-api @ [*]}, HARD_DEP transition 1.0.29 {depends fabric-api @ [*]}, HARD_DEP trender 1.0.18 {depends fabric-api @ [*]}]
+[19:48:41] [main/INFO]: Fix: add [add:fabric-api 1 ([[0.145.1,∞)]), add:fabric-resource-conditions-api-v1 7.0.3+a287670172 ([[7.0.3+a287670172,∞)])], remove [], replace []
+[19:48:41] [main/ERROR]: Incompatible mods found!
+net.fabricmc.loader.impl.FormattedException: Some of your mods are incompatible with the game or each other!
+A potential solution has been determined, this may resolve your problem:
+	 - Install fabric-api, version 0.145.1 or later.
+	 - Install fabric-resource-conditions-api-v1, version 7.0.3+a287670172 or later.
+More details:
+	 - Mod 'Almanac' (almanac) 1.26.11.1 requires any version of fabric-api, which is missing!
+	 - Mod 'Dungeon Config' (dungeonconfig) 1.26.12.1 requires any version of fabric-api, which is missing!
+	 - Mod 'Better Advancements' (betteradvancements) 0.6.0.85 requires any version of fabric-api, which is missing!
+	 - Mod 'Controlling' (controlling) 26.4.1 requires any version of fabric-api, which is missing!
+	 - Mod 'EntityCulling' (entityculling) 1.12.3 requires any version of fabric-api, which is missing!
+	 - Mod 'Hotwire' (hotwire) 0.9.8.2-beta.5+mc26.1-26.4 requires any version of fabric-api, which is missing!
+	 - Mod 'LambDynamicLights' (lambdynlights) 4.14.1+26.4 requires version 7.0.3+a287670172 or later of fabric-resource-conditions-api-v1, which is missing!
+	 - Mod 'LetMeDespawn' (letmedespawn) 1.26.11.1 requires any version of fabric-api, which is missing!
+	 - Mod 'Mouse Tweaks' (mousetweaks) 2.32 requires any version of fabric-api, which is missing!
+	 - Mod 'Opticores' (opticore) v1.1.2.4+26.x-fabric requires any version of fabric-api, which is missing!
+	 - Mod 'Particle Rain' (particlerain) 4.0.5 requires any version of fabric-api, which is missing!
+	 - Mod 'TRansition' (transition) 1.0.29 requires any version of fabric-api, which is missing!
+	 - Mod 'TRender' (trender) 1.0.18 requires any version of fabric-api, which is missing!
+	at net.fabricmc.loader.impl.FormattedException.ofLocalized(FormattedException.java:51)
+	at net.fabricmc.loader.impl.FabricLoaderImpl.load(FabricLoaderImpl.java:207)
+	at net.fabricmc.loader.impl.launch.knot.Knot.init(Knot.java:142)
+	at net.fabricmc.loader.impl.launch.knot.Knot.launch(Knot.java:66)
+	at net.fabricmc.loader.impl.launch.knot.KnotClient.main(KnotClient.java:23)

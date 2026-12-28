@@ -1,0 +1,10 @@
+[21:35:47] [main/INFO]: Fix: add [], remove [], replace [[item_descriptions 2.8.0+26.2-pre-6] -> add:item_descriptions 1 ([(-∞,∞)])]
+[21:35:47] [main/ERROR]: Incompatible mods found!
+net.fabricmc.loader.impl.FormattedException: Some of your mods are incompatible with the game or each other!
+A potential solution has been determined, this may resolve your problem:
+	 - Replace mod 'Item Descriptions' (item_descriptions) 2.8.0+26.2-pre-6 with any version that is compatible with:
+		 - minecraft 26.2
+More details:
+	 - Mod 'Item Descriptions' (item_descriptions) 2.8.0+26.2-pre-6 requires any version between 26.1 (inclusive) and 26.2 (exclusive) of 'Minecraft' (minecraft), but only the wrong version is present: 26.2!
+	at net.fabricmc.loader.impl.FormattedException.ofLocalized(FormattedException.java:51)
+	at net.fabricmc.loader.impl.FabricLoaderImpl.load(FabricLoaderImpl.java:202)

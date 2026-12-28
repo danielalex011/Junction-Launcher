@@ -10,7 +10,10 @@ const { analyzeCrash, crashSummary, scrub, javaForClassVersion } = require('../s
 const crashfiles = require('../src/core/minecraft/crashfiles');
 const modchanges = require('../src/core/minecraft/modchanges');
 const culprit = require('../src/core/minecraft/culprit');
-const { tmpDir } = require('./helpers');
+const { Instances } = require('../src/core/instances');
+const { createSources } = require('../src/core/sources');
+const { ContentManager } = require('../src/core/content/manager');
+const { makeCtx, tmpDir, fabricJar } = require('./helpers');
 const { openPage } = require('./fakedom');
 
 const FIX = path.join(__dirname, 'fixtures', 'crash');
@@ -481,6 +484,92 @@ test('hunt state is kept per instance', async () => {
   assert.deepEqual((await culprit.loadHunt(dir)).offNow, s.offNow);
   await culprit.clearHunt(dir);
   assert.equal(await culprit.loadHunt(dir), null);
+});
+
+/** A real instance with n mods. setMany switches files for real; after `left` files it throws, as if one were in use. */
+async function huntInstance(n) {
+  const ctx = await makeCtx();
+  const instances = new Instances(ctx);
+  const content = new ContentManager(ctx, instances, createSources(ctx));
+  const inst = await instances.create({ name: 'Hunt', mcVersion: '1.21.1', loader: { type: 'fabric', version: '0.16.10' } });
+  const mods = huntMods(n);
+  for (const m of mods) {
+    const p = instances.contentPath(inst.id, m.file, true);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, fabricJar(path.basename(m.file, '.jar')));
+  }
+  const dir = tmpDir();
+  const t = {
+    dir, mods, left: Infinity, recovers: false,
+    off: () => mods.map((m) => m.file).filter((f) => !fs.existsSync(instances.contentPath(inst.id, f, true))),
+    setMany: async (files, enabled) => {
+      for (const f of files) {
+        if (t.left <= 0) { if (t.recovers) t.left = Infinity; throw new Error('EBUSY: a mod is in use'); }
+        assert.ok(enabled || (await culprit.loadHunt(dir))?.touched.includes(f), `${f} is on record before it is turned off`);
+        await content.setEnabledMany(inst.id, [f], enabled);
+        t.left--;
+      }
+    },
+  };
+  return t;
+}
+
+test('hunt: a start that breaks off halfway leaves a record, and Stop turns every mod back on', async () => {
+  const t = await huntInstance(8);
+  t.left = 2; // two of four are off, then nothing works any more (the same on disk as Junction closing there)
+  await assert.rejects(culprit.switchHunt(t.dir, null, culprit.startHunt({ mods: t.mods }), t.setMany), /in use/);
+  assert.equal(t.off().length, 2);
+  assert.equal((await culprit.loadHunt(t.dir)).switching, true);
+  await assert.rejects(culprit.stopHunt(t.dir, t.setMany), /in use/);
+  assert.ok(await culprit.loadHunt(t.dir), 'a failed Stop can be tried again');
+  t.left = Infinity;
+  await culprit.stopHunt(t.dir, t.setMany);
+  assert.deepEqual(t.off(), []);
+  assert.equal(await culprit.loadHunt(t.dir), null);
+});
+
+test('hunt: an answer that breaks off halfway leaves a record, and Stop turns every mod back on', async () => {
+  for (const left of [2, 5]) { // while turning mods on, and while turning the next ones off
+    const t = await huntInstance(8);
+    const first = await culprit.switchHunt(t.dir, null, culprit.startHunt({ mods: t.mods }), t.setMany);
+    assert.deepEqual(t.off(), first.offNow);
+    const next = culprit.answerHunt(first, true); // four on, two others off
+    t.left = left;
+    await assert.rejects(culprit.switchHunt(t.dir, first, next, t.setMany), /in use/);
+    const saved = await culprit.loadHunt(t.dir);
+    assert.equal(saved.switching, true);
+    assert.equal(saved.step, first.step, 'the answer did not count');
+    assert.deepEqual([...saved.touched].sort(), [...next.touched].sort());
+    assert.ok(t.off().length, 'some mods are off');
+    t.left = Infinity;
+    await culprit.stopHunt(t.dir, t.setMany);
+    assert.deepEqual(t.off(), [], `stopped after ${left} switches`);
+  }
+});
+
+test('hunt: when one switch fails and the mods can be put back, the test is where it was before', async () => {
+  const t = await huntInstance(8);
+  const start = culprit.startHunt({ mods: t.mods });
+  Object.assign(t, { left: 2, recovers: true });
+  await assert.rejects(culprit.switchHunt(t.dir, null, start, t.setMany), /in use/);
+  assert.deepEqual(t.off(), []);
+  assert.equal(await culprit.loadHunt(t.dir), null, 'no test was started');
+  await culprit.switchHunt(t.dir, null, start, t.setMany);
+  const next = culprit.answerHunt(start, true);
+  t.left = 5;
+  await assert.rejects(culprit.switchHunt(t.dir, start, next, t.setMany), /in use/);
+  assert.deepEqual(t.off(), start.offNow);
+  assert.deepEqual(await culprit.loadHunt(t.dir), start, 'the same question can be answered again');
+  await culprit.switchHunt(t.dir, start, next, t.setMany);
+  assert.deepEqual(t.off(), next.offNow);
+  assert.deepEqual(await culprit.loadHunt(t.dir), next);
+});
+
+test('hunt card: an interrupted switch only offers Stop', () => {
+  const hunt = { ...culprit.startHunt({ mods: huntMods(6) }), switching: true, lastExit: { crashed: true, killed: false, at: Date.now() } };
+  const { page } = cardPage(null, {}, hunt);
+  assert.match(page.all('.hunt-card')[0].textContent, /The test was interrupted/);
+  assert.deepEqual(page.all('.crash-lead button').map((b) => b.textContent), ['Stop and turn everything back on']);
 });
 
 // ---- the card in the Logs tab (the real renderer code on test/fakedom.js) --------------------------------------------

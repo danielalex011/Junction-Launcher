@@ -1,0 +1,9 @@
+[24Nov2026 21:00:43.764] [Render thread/ERROR] [net.neoforged.fml.DeferredWorkQueue/]: Mod 'kubejs' encountered an error in a deferred task:
+net.minecraft.ReportedException:
+Incompatible mod loaded: letmedespawn
+ - Reason: This mod can cause same items to not stack due to NBT issues
+	at TRANSFORMER/kubejstweaks@1.0.7/dev.uncandango.kubejstweaks.kubejs.kjs72.plugin.KJSTPlugin.afterInit(KJSTPlugin.java:75) ~[kubejstweaks-1.0.7.jar%231035!/:?]
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596) ~[?:?]
+	at TRANSFORMER/kubejs@2101.7.2-build.381/dev.latvian.mods.kubejs.plugin.KubeJSPlugins.forEachPlugin(KubeJSPlugins.java:115) ~[kubejs-neoforge-2101.7.2-build.381.jar%231034!/:2101.7.2-build.381]
+	at TRANSFORMER/kubejs@2101.7.2-build.381/dev.latvian.mods.kubejs.KubeJSModEventHandler.loadComplete0(KubeJSModEventHandler.java:58) ~[kubejs-neoforge-2101.7.2-build.381.jar%231034!/:2101.7.2-build.381]
+	at java.base/java.util.concurrent.CompletableFuture$AsyncRun.run(CompletableFuture.java:1804) ~[?:?]

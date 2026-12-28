@@ -6,7 +6,8 @@
 // Libraries (mods another switched-on mod needs) stay on all the time, or the test would crash for the wrong reason.
 // Modpack mods may be turned off for the test (the start dialog says so); they are never removed or changed.
 //
-// startHunt / answerHunt are pure; the state lives in <instance>/culprit-hunt.json.
+// startHunt / answerHunt are pure; the state lives in <instance>/culprit-hunt.json. switchHunt / stopHunt do the switching:
+// what is about to be turned off is always on disk first, so Stop can undo it even if Junction closes halfway.
 
 const fsp = require('node:fs/promises');
 const path = require('node:path');
@@ -122,4 +123,38 @@ async function loadHunt(instDir) {
 async function saveHunt(instDir, state) { await writeJson(huntPath(instDir), state); }
 async function clearHunt(instDir) { await fsp.rm(huntPath(instDir), { force: true }); }
 
-module.exports = { librariesOf, roundsFor, startHunt, answerHunt, togglesBetween, restoreList, loadHunt, saveHunt, clearHunt, HUNT_FILE };
+/**
+ * Moves the mods from `before` (null: a new hunt) to `after` and saves it. setMany(files, enabled) does the switching.
+ * The record on disk is written first, with every file either step turns off and `switching: true`. If a switch fails, the
+ * mods go back to `before`; if that fails too (or Junction closes in between), that record stays and Stop works from it.
+ */
+async function switchHunt(instDir, before, after, setMany) {
+  const apply = async (from, to) => {
+    const { turnOn, turnOff } = togglesBetween(from, to);
+    if (turnOn.length) await setMany(turnOn, true);
+    if (turnOff.length) await setMany(turnOff, false);
+  };
+  const touched = [...new Set([...(before?.touched || []), ...after.touched])];
+  await saveHunt(instDir, { ...(before || after), touched, switching: true });
+  try {
+    await apply(before, after);
+    await saveHunt(instDir, after);
+  } catch (e) {
+    try {
+      await apply(after, before);
+      if (before) await saveHunt(instDir, before); else await clearHunt(instDir);
+    } catch { /* the record stays: the card offers Stop */ }
+    throw e;
+  }
+  return after;
+}
+
+/** Turns back on what the hunt turned off (except a culprit it found), then forgets the hunt. A failure keeps the record. */
+async function stopHunt(instDir, setMany) {
+  const back = restoreList(await loadHunt(instDir));
+  if (back.length) await setMany(back, true);
+  await clearHunt(instDir);
+  return { restored: back.length };
+}
+
+module.exports = { librariesOf, roundsFor, startHunt, answerHunt, togglesBetween, restoreList, loadHunt, saveHunt, clearHunt, switchHunt, stopHunt, HUNT_FILE };

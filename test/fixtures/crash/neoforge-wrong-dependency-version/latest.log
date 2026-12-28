@@ -1,0 +1,12 @@
+		YUNG's Better Witch Huts 1.21.1-NeoForge-4.1.1 (betterwitchhuts)
+		YUNG's Cave Biomes 1.21.1-NeoForge-3.1.1 (yungscavebiomes)
+[15:21:34] [main/ERROR]: Missing or unsupported mandatory dependencies:
+	Mod ID: 'sodium', Requested by: 'betterblockentities', Expected range: '[0.8.12,)', Actual version: '0.6.13+mc1.21.1'
+[15:21:34] [main/INFO]: Successfully made module authlib transformable
+[15:21:34] [main/INFO]: Successfully made module brigadier transformable
+[15:21:34] [main/INFO]: Providing CustomSkinLoader ModLauncher transformer
+[15:21:34] [main/INFO]: Compiling CustomSkinLoader transformation plan for official mappings
+[15:21:34] [main/INFO]: Compiled 16 of 47 transformation rule(s) for 12 target class(es)
+[15:21:34] [main/INFO]: Created one ModLauncher transformer for 12 target class(es)
+[15:21:34] [main/ERROR]: Skipping early mod setup due to previous error
+[15:21:34] [main/INFO]: Launching target 'forgeclient' with arguments [--version, neoforge-21.1.248, --gameDir, C:\Users\<user>\AppData\Roaming\Junction\data\instances\tensura-all-the-slime-1-2\minecraft, --assetsDir, C:\Users\<user>\AppData\Roaming\Junction\data\meta\assets, --uuid, <hidden>, --username, <hidden>, --assetIndex, 17, --accessToken, <hidden>, --clientId, <hidden>, --xuid, <hidden>, --userType, msa, --versionType, release]

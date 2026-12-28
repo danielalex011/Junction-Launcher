@@ -1,0 +1,6 @@
+[12:00:00] [main/INFO]: Loading Minecraft 1.21.1 with Fabric Loader 0.16.10
+[12:00:00] [main/ERROR]: Uncaught exception in thread "main"
+java.lang.RuntimeException: Error analyzing [C:\Users\<user>\AppData\Roaming\Junction\data\instances\demo\minecraft\mods\lithium-fabric-0.15.0+mc1.21.1.jar]: java.util.zip.ZipException: zip END header not found
+	at net.fabricmc.loader.impl.discovery.ModDiscoverer.discoverMods(ModDiscoverer.java:160)
+Caused by: java.util.zip.ZipException: zip END header not found
+	at java.base/java.util.zip.ZipFile$Source.findEND(Unknown Source)

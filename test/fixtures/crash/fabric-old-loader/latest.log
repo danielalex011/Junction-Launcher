@@ -1,0 +1,10 @@
+[14:40:22] [main/INFO]: Fix: add [], remove [], replace [[fabricloader 0.18.5] -> add:fabricloader 0.18.6 ([[0.18.6,∞)])]
+[14:40:22] [main/ERROR]: Incompatible mods found!
+net.fabricmc.loader.impl.FormattedException: Some of your mods are incompatible with the game or each other!
+A potential solution has been determined, this may resolve your problem:
+	 - Replace mod 'Fabric Loader' (fabricloader) 0.18.5 with version 0.18.6 or later.
+More details:
+	 - Mod 'Remove Reloading Screen' (rrls) 5.2.4+mc.26.1 requires version 0.18.6 or later of mod 'Fabric Loader' (fabricloader), but only the wrong version is present: 0.18.5!
+	at net.fabricmc.loader.impl.FormattedException.ofLocalized(FormattedException.java:51)
+	at net.fabricmc.loader.impl.FabricLoaderImpl.load(FabricLoaderImpl.java:202)
+	at net.fabricmc.loader.impl.launch.knot.Knot.init(Knot.java:142)

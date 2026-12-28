@@ -1,0 +1,7 @@
+		YUNG's Extras 1.21.1-NeoForge-5.1.1 (yungsextras)
+		Zero CORE 2 1.21.1-2.4.21 (zerocore)
+[15:57:03] [main/ERROR]: Missing or unsupported mandatory dependencies:
+	Mod ID: 'embeddium', Requested by: 'monocle', Expected range: '[1.0.7,)', Actual version: '[MISSING]'
+[15:57:04] [main/INFO]: Compatibility level set to JAVA_21
+[15:57:04] [main/INFO]: Launching target 'forgeclient' with arguments [--version, neoforge-21.1.224, --gameDir, C:\Users\<user>\curseforge\minecraft\Instances\All the Mods 10 - ATM10, --assetsDir, C:\Users\<user>\curseforge\minecraft\Install\assets, --uuid, <hidden>, --username, <hidden>, --assetIndex, 17, --accessToken, <hidden>, --clientId, <hidden>, --xuid, <hidden>, --userType, msa, --versionType, release, --width, 2560, --height, 1440, --quickPlayPath, C:\Users\<user>\curseforge\minecraft\Quickplay\<uuid>.json, , , ]
+[28Apr2026 15:57:05.957] [main/WARN] [oshi.driver.windows.perfmon.PerfmonDisabled/]: Invalid registry value type detected for PerfOS counters. Should be REG_DWORD. Ignoring: HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\PerfOS\Performance\Disable Performance Counters.

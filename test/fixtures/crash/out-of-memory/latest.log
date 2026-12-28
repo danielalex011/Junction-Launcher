@@ -1,0 +1,16 @@
+[17:15:58] [Server thread/INFO]: Saving chunks for level 'ServerLevel[New World]'/minecraft:overworld
+[17:16:09] [spark-monitoring-2-thread-3/WARN]: Timed out waiting for world statistics
+[17:16:15] [Server thread/ERROR]: Encountered an unexpected exception
+java.lang.OutOfMemoryError: Java heap space
+[17:16:17] [IO-Worker-12/ERROR]: Caught exception in thread Thread[#396,IO-Worker-12,4,SERVER]
+java.lang.OutOfMemoryError: Java heap space
+	at com.mojang.serialization.CompressorHolder.<init>(CompressorHolder.java:10)
+	at com.mojang.serialization.MapEncoder$Implementation.<init>(MapEncoder.java:95)
+	at com.mojang.serialization.codecs.RecordCodecBuilder$Instance$4.<init>(RecordCodecBuilder.java:219)
+	at com.mojang.serialization.codecs.RecordCodecBuilder$Instance.lambda$ap2$4(RecordCodecBuilder.java:219)
+	at com.mojang.serialization.codecs.RecordCodecBuilder$Instance$$Lambda/0x000000003451f0b8.apply(Unknown Source)
+	at com.mojang.serialization.codecs.RecordCodecBuilder$2.encode(RecordCodecBuilder.java:112)
+	at com.mojang.serialization.MapCodec$MapCodecCodec.encode(MapCodec.java:164)
+	at com.mojang.serialization.Encoder$1.encode(Encoder.java:25)
+	at com.mojang.serialization.Codec$2.encode(Codec.java:79)
+	at com.mojang.serialization.Encoder.encodeStart(Encoder.java:14)

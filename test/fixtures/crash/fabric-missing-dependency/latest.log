@@ -1,0 +1,24 @@
+[15:07:00] [main/INFO]: Dependencies overridden for cynosure, smoothgui, create_questing, estrogen, thermoo, prominent, bettertrims, frostiful, chatanimation, copycats
+[15:07:01] [main/WARN]: Mod resolution failed
+[15:07:01] [main/INFO]: Immediate reason: [HARD_DEP_NO_CANDIDATE betterstats 3.12.6+fabric-1.20.1 {depends tcdcommons @ [>=3.12.2]}, ROOT_FORCELOAD_SINGLE betterstats 3.12.6+fabric-1.20.1]
+[15:07:01] [main/INFO]: Reason: [HARD_DEP betterstats 3.12.6+fabric-1.20.1 {depends tcdcommons @ [>=3.12.2]}, NEG_HARD_DEP nightconfigfixes 8.0.0 {breaks c2me-base @ [*]}, HARD_DEP nvidium 0.2.6-beta {depends sodium @ [=0.5.7 || =0.5.8]}, HARD_DEP particle_core 0.3.3+1.20.1 {depends fzzy_config @ [>=0.7.5]}]
+[15:07:01] [main/INFO]: Fix: add [add:tcdcommons 3.12.2 ([[3.12.2,?)])], remove [], replace [[fzzy_config 0.7.0+1.20.1] -> add:fzzy_config 0.7.5 ([[0.7.5,?)]), [nightconfigfixes 8.0.0] -> add:nightconfigfixes 1 ([(-?,?)]), [nvidium 0.2.6-beta] -> add:nvidium 1 ([(-?,?)])]
+[15:07:01] [main/ERROR]: Incompatible mods found!
+net.fabricmc.loader.impl.FormattedException: Some of your mods are incompatible with the game or each other!
+A potential solution has been determined, this may resolve your problem:
+	 - Install tcdcommons, version 3.12.2 or later.
+	 - Replace mod 'Fzzy Config' (fzzy_config) 0.7.0+1.20.1 with version 0.7.5 or later.
+	 - Replace mod 'Night Config Fixes' (nightconfigfixes) 8.0.0 with any version that is compatible with:
+		 - c2me-base 0.2.0+alpha.11.18
+	 - Replace mod 'Nvidium' (nvidium) 0.2.6-beta with any version that is compatible with:
+		 - sodium 0.5.13+mc1.20.1
+More details:
+	 - Mod 'Better Statistics Screen' (betterstats) 3.12.6+fabric-1.20.1 requires version 3.12.2 or later of tcdcommons, which is missing!
+	 - Mod 'Night Config Fixes' (nightconfigfixes) 8.0.0 is incompatible with any version of mod 'Concurrent Chunk Management Engine (Base)' (c2me-base), yet a conflicting version is present: 0.2.0+alpha.11.18!
+	 - Mod 'Nvidium' (nvidium) 0.2.6-beta requires version 0.5.7 or version 0.5.8 of mod 'Sodium' (sodium), but only the wrong version is present: 0.5.13+mc1.20.1!
+	 - Mod 'Particle Core' (particle_core) 0.3.3+1.20.1 requires version 0.7.5 or later of mod 'Fzzy Config' (fzzy_config), but only the wrong version is present: 0.7.0+1.20.1!
+	at net.fabricmc.loader.impl.FormattedException.ofLocalized(FormattedException.java:51) ~[fabric-loader-0.20.1.jar:?]
+	at net.fabricmc.loader.impl.FabricLoaderImpl.load(FabricLoaderImpl.java:207) ~[fabric-loader-0.20.1.jar:?]
+	at net.fabricmc.loader.impl.launch.knot.Knot.init(Knot.java:142) ~[fabric-loader-0.20.1.jar:?]
+	at net.fabricmc.loader.impl.launch.knot.Knot.launch(Knot.java:66) ~[fabric-loader-0.20.1.jar:?]
+	at net.fabricmc.loader.impl.launch.knot.KnotClient.main(KnotClient.java:23) ~[fabric-loader-0.20.1.jar:?]

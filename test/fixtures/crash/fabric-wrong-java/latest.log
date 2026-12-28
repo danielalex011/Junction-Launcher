@@ -1,0 +1,12 @@
+[18:53:36] [main/INFO]: Fix: add [], remove [], replace [[sodium 0.8.13+mc1.21.11] -> add:sodium 0.8.13+mc1.21.11 ([[0.8.13+mc1.21.11,0.9-)])]
+[18:53:36] [main/ERROR]: Incompatible mods found!
+net.fabricmc.loader.impl.FormattedException: Some of your mods are incompatible with the game or each other!
+A potential solution has been determined, this may resolve your problem:
+	 - Replace mod 'Sodium' (sodium) 0.8.13+mc1.21.11 with any version between 0.8.13+mc1.21.11 (inclusive) and 0.9- (exclusive) that is compatible with:
+		 - iris 1.10.7+mc1.21.11
+More details:
+	 - Mod 'Sodium' (sodium) 0.8.13+mc1.21.11 is incompatible with version 1.10.7 or earlier of mod 'Iris' (iris), yet conflicting versions are present: 1.10.7+mc1.21.11/1.10.7+mc1.21.11!
+	 - Mod 'Concurrent Chunk Management Engine (Optimizations/Natives Math)' (c2me-opts-natives-math) 0.4.0-alpha.0.23+1.21.11 requires version 25 or later of 'OpenJDK 64-Bit Server VM' (java), but only the wrong version is present: 21!
+	at net.fabricmc.loader.impl.FormattedException.ofLocalized(FormattedException.java:51)
+	at net.fabricmc.loader.impl.FabricLoaderImpl.load(FabricLoaderImpl.java:202)
+	at net.fabricmc.loader.impl.launch.knot.Knot.init(Knot.java:142)
