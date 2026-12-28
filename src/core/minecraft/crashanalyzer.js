@@ -754,6 +754,10 @@ function dupResult(mods, evidence, confidence) {
   };
 }
 
+// "[main/WARN]: Error loading class: a/b/C (java.lang.ClassNotFoundException: a/b/C)": a mixin for a mod that isn't installed.
+// Nearly every modded log has them, and the game carries on. NeoForge puts "[mixin/]" before the colon.
+const HARMLESS_WARN = /\/WARN\](?:\s*\[[^\]]*\])?:\s*Error loading class: .*ClassNotFoundException/;
+
 /** The 5-10 lines most worth reading when no rule fits. */
 function relevantLines(t) {
   const picks = [];
@@ -767,6 +771,7 @@ function relevantLines(t) {
   if (t.hs[3] && /EXCEPTION_|SIG/.test(t.hs[3])) picks.push(t.hs[3]);
   for (const l of t.zone) {
     if (picks.length >= MAX_EVIDENCE) break;
+    if (HARMLESS_WARN.test(l)) continue;
     if (/\/(ERROR|FATAL)\]|^\S*(Exception|Error)\b|Exception:|Error:/.test(l) && !picks.includes(l)) picks.push(l);
   }
   return picks.filter(Boolean).slice(0, MAX_EVIDENCE);
@@ -902,6 +907,7 @@ function buildVerdict(r, suspects, input) {
   const hasGoodLaunch = Array.isArray(input.changes);
   const changed = suspects.some((s) => s.change);
   const offerHunt = FALLBACK.has(r.cause) && !changed; // nothing to go on: test the mods half at a time
+  const quiet = r.details?.noClearError ? 'The logs show no clear error' : '';
   const hunt = offerHunt ? { kind: 'hunt', label: 'Find the culprit' } : null;
   let subject = null;
   let text;
@@ -912,10 +918,10 @@ function buildVerdict(r, suspects, input) {
   } else if (suspects.length) {
     subject = suspects[0];
     text = subject.title;
-    if (subject.change) why = `The logs don't name the cause for sure, but ${subject.title} changed since the game last ran without crashing${subject.tier === 'changed-named' ? ', and the crash mentions it' : ''}. Go back to the version that worked, or turn it off and press Play again.`;
+    if (subject.change) why = `${quiet || "The logs don't name the cause for sure"}, but ${subject.title} changed since the game last ran without crashing${subject.tier === 'changed-named' ? ', and the crash mentions it' : ''}. Go back to the version that worked, or turn it off and press Play again.`;
   } else {
     text = 'Not found in the logs';
-    why = `None of the known crash causes fit${hasGoodLaunch ? ' and no mod changed since the last good launch' : ''}. Find the culprit turns your mods off half at a time and asks after each try whether the game crashed, until one mod is left.`;
+    why = `${quiet || 'None of the known crash causes fit'}${hasGoodLaunch ? ' and no mod changed since the last good launch' : ''}. Find the culprit turns your mods off half at a time and asks after each try whether the game crashed, until one mod is left.`;
   }
   const causeChange = Boolean(subject?.isCause && subject.change);
   const lead = subject && (causeChange || !sure) ? subject.fixes : [];
@@ -965,14 +971,17 @@ function analyzeCrash(input = {}) {
     if (r) return withVerdict(result({ cause: rule.cause, ...r }), t, input);
   }
   const evidence = relevantLines(t);
+  const noClearError = !evidence.length && t.zone.some((l) => l.trim()); // there are logs, but nothing in them says what went wrong
   return withVerdict(result({
     cause: 'unknown',
-    title: "We couldn't pin down what crashed the game",
+    title: noClearError ? 'The logs show no clear error' : "We couldn't pin down what crashed the game",
     short: 'cause unknown',
     explanation: evidence.length
       ? 'None of the known crash causes fit. The lines below are the most likely clues: open the crash report, or copy the summary and share it with the modpack or mod authors.'
+      : noClearError ? 'The logs show no clear error. Press Play again; if it keeps happening, try turning off the mods you added last.'
       : "The game closed with an error but left no crash report or log to read. Press Play again; if it keeps happening, try turning off the mods you added last.",
     evidence,
+    details: { noClearError },
     confidence: 'low',
   }), t, input);
 }

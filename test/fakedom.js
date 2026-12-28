@@ -71,7 +71,7 @@ const shown = (el) => { for (let e = el; e; e = e.parentNode) if (e.hidden || e.
 
 /**
  * Runs the given renderer scripts in one shared scope, like index.html does. `call(channel, ...args)` stands in for the main process.
- * Returns { document, run(code), all(selector) visible elements, button(text), text() what the top window says, settle() }.
+ * Returns { document, run(code), emit(event, data), all(selector) visible elements, button(text), text() what the top window says, settle() }.
  */
 function openPage(files, { call, globals = {} }) {
   const document = new FakeElement('document');
@@ -84,13 +84,14 @@ function openPage(files, { call, globals = {} }) {
   const tracked = async (...a) => { busy++; try { return await call(...a); } finally { busy--; } };
   // Short waits (typing pauses) are cut short; long ones (a toast going away) never hold the test up.
   const later = (f, ms = 0, ...a) => { const t = setTimeout(f, ms > 500 ? ms : 5, ...a); if (ms > 500) t.unref(); return t; };
-  const window = { junction: { call: tracked, on: () => () => {} }, innerWidth: 1280, innerHeight: 800 };
+  const heard = {}; // on('event') listeners; emit() sends one like the main process does
+  const window = { junction: { call: tracked, on: (name, f) => { (heard[name] ||= []).push(f); return () => {}; } }, innerWidth: 1280, innerHeight: 800 };
   const context = vm.createContext({ document, window, Node: FakeNode, Element: FakeElement, DocumentFragment: class { replaceChildren() {} append() {} prepend() {} }, console, setTimeout: later, clearTimeout, queueMicrotask, ...globals });
   for (const f of files) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', f), 'utf8'), context, { filename: f });
   const all = (sel) => document.querySelectorAll(sel).filter(shown);
   const visibleText = (el) => (el.hidden || el.style?.display === 'none' ? '' : el.childNodes ? el.childNodes.map(visibleText).join(' ') : el.nodeValue);
   return {
-    document, all, run: (code) => vm.runInContext(code, context),
+    document, all, emit: (name, data) => { for (const f of heard[name] || []) f(data); }, run: (code) => vm.runInContext(code, context),
     button: (text) => { const b = all('button').filter((x) => x.textContent.startsWith(text)).at(-1); if (!b) throw new Error(`No "${text}" button. The page says: ${visibleText(document)}`); return b; },
     text: () => visibleText(document.querySelector('#modal-root')).replace(/\s+/g, ' ').trim(),
     /** Waits until nothing has been asked of the main process for a moment. */

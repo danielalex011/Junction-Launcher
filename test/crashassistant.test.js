@@ -111,6 +111,37 @@ test('analyzer: nothing to read at all', () => {
   assert.match(r.explanation, /no crash report or log/);
 });
 
+const MISSING_CLASS = '[16:46:14] [main/WARN]: Error loading class: com/example/Absent (java.lang.ClassNotFoundException: com/example/Absent)';
+const MISSING_CLASS_NEO = '[11Dec2026 16:39:48.600] [main/WARN] [mixin/]: Error loading class: com/example/Gone (java.lang.ClassNotFoundException: com/example/Gone)';
+
+test('unknown crash: harmless "Error loading class" warnings are left out, everything else stays', () => {
+  const keep = [
+    '[16:46:15] [main/ERROR]: Error loading class: com/example/Real (java.lang.ClassNotFoundException: com/example/Real)',
+    '[16:46:15] [main/WARN]: Could not read the thing: java.io.IOException: disk',
+    '[16:46:16] [Render thread/ERROR]: Something went wrong',
+    'java.lang.IllegalStateException: Exploded',
+  ];
+  const r = analyzeCrash({ latestLog: [...Array(12).fill(MISSING_CLASS), MISSING_CLASS_NEO, ...keep].join('\n'), exitCode: 1 });
+  assert.equal(r.cause, 'unknown');
+  assert.deepEqual(r.evidenceLines, keep);
+  const report = analyzeCrash({ ...fixture('unknown-watchdog'), latestLog: MISSING_CLASS });
+  assert.deepEqual(report.evidenceLines, analyzeCrash(fixture('unknown-watchdog')).evidenceLines, 'crash report lines are untouched');
+});
+
+test('unknown crash: with only harmless lines, the card and Copy summary say the logs show no clear error', () => {
+  const input = { latestLog: ['[16:46:13] [main/INFO]: Loading 12 mods', MISSING_CLASS, MISSING_CLASS_NEO].join('\n'), exitCode: 1 };
+  const changed = { kind: 'added', now: { modId: 'sodium', title: 'Sodium', file: 'mods/sodium.jar', version: '1' }, prev: null, modId: 'sodium', title: 'Sodium', file: 'mods/sodium.jar', to: '1' };
+  for (const extra of [{}, { changes: [] }, { changes: [changed], mods: [mod('sodium', 'Sodium')] }]) {
+    const r = analyzeCrash({ ...input, ...extra });
+    assert.equal(r.cause, 'unknown');
+    assert.deepEqual(r.evidenceLines, []);
+    const summary = crashSummary(r);
+    assert.match(summary, /The logs show no clear error/);
+    assert.ok(!/ClassNotFoundException|Lines from the logs/.test(summary), summary);
+    assert.match(cardPage({ ...r, files: {}, summary }).page.all('.crash-card')[0].textContent, /The logs show no clear error/);
+  }
+});
+
 test('javaForClassVersion', () => {
   assert.equal(javaForClassVersion('52.0'), 8);
   assert.equal(javaForClassVersion(61), 17);

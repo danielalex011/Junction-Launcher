@@ -489,6 +489,7 @@ function registerIpc() {
       });
       entry.state = 'running';
       await instances.update(id, { lastPlayed: Date.now() });
+      if (running.get(id) !== entry) return true; // it has already closed again: saying "running" now would leave Stop on the page
       send('inst:state', { id, state: 'running' });
       entry.windowMode = ctx.settings.get('onLaunch') || 'keep'; // what to do with Junction's window while the game runs
       if (win && !win.isDestroyed()) {

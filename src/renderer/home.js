@@ -6,11 +6,17 @@ const homeUi = { cache: null, refreshing: false, newsIndex: 0, updOpen: readUpdO
 function readUpdOpen() { try { return localStorage.getItem('junction.home.updOpen') === '1'; } catch { return false; } }
 function saveUpdOpen(v) { try { localStorage.setItem('junction.home.updOpen', v ? '1' : '0'); } catch { /* private mode: just not remembered */ } }
 
+/** New data from the main process. Which games run is read here only: a redraw from the cache would bring back an old state. */
+function keepHomeData(data) {
+  homeUi.cache = data;
+  for (const i of data.recent || []) if (i.state) state.running.set(i.id, i.state);
+}
+
 async function renderHome(_p, token) {
   // Instant: draw from the cache. Then refresh in the background and redraw if anything changed.
   const data = await call('home:state');
   if (stale(token)) return;
-  homeUi.cache = data;
+  keepHomeData(data);
   if (data.updatesStale || data.popularStale) refreshHome(token); // sets "refreshing" at once, so the bar says Checking…
   drawHome(data, token);
 }
@@ -20,7 +26,7 @@ async function refreshHome(token, force = false) {
   homeUi.refreshing = true;
   try {
     const data = await call('home:refresh', { force });
-    homeUi.cache = data;
+    keepHomeData(data);
     homeUi.refreshing = false;
     if (state.view === 'home' && (token === undefined || !stale(token))) drawHome(data, token);
   } catch { /* offline: keep showing the cache */ } finally { homeUi.refreshing = false; }
@@ -206,7 +212,6 @@ function drawHome(d, token) {
         h('button', { class: 'btn primary lg', type: 'button', onclick: () => newInstanceDialog() }, icon('plus'), 'New instance'),
         h('button', { class: 'btn lg', type: 'button', onclick: () => go('browse', { type: 'modpack' }) }, icon('box'), 'Browse modpacks')))));
   } else {
-    for (const i of d.recent) if (i.state) state.running.set(i.id, i.state);
     sections.push(h('div', { class: 'home-sec upd-sec-home' }, updatesBar(d)));
     const badges = badgeMap(d.updates);
     sections.push(homeSection('Your instances',

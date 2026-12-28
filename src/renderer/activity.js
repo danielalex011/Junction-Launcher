@@ -341,8 +341,9 @@ async function play(inst) {
   }
 }
 
+/** state.running is the only truth here: inst.state is from when the page was loaded, so it would keep Stop after the game closed. */
 function playButton(inst, size = '') {
-  const st = state.running.get(inst.id) || inst.state;
+  const st = state.running.get(inst.id);
   if (st === 'preparing') return h('button', { class: `btn ${size}`, type: 'button', disabled: true }, h('div', { class: 'spinner' }), 'Preparing');
   if (st === 'running') {
     return h('button', { class: `btn danger ${size}`, type: 'button', onclick: (e) => { e.stopPropagation(); call('inst:kill', inst.id); } }, icon('stop'), 'Stop');

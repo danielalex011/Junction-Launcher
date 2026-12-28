@@ -108,7 +108,7 @@ function instanceMenu(anchor, inst) {
 function instanceContextMenu(e, inst) {
   e.preventDefault();
   e.stopPropagation();
-  const st = state.running.get(inst.id) || inst.state;
+  const st = state.running.get(inst.id); // not inst.state: that is from when the card was drawn
   const first = st === 'running' ? { label: 'Stop', icon: 'stop', danger: true, onClick: () => call('inst:kill', inst.id) }
     : st === 'preparing' ? null : { label: 'Play', icon: 'play', onClick: () => play(inst) };
   popupMenu(pointAnchor(e.clientX, e.clientY), [
