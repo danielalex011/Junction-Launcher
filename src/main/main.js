@@ -56,7 +56,7 @@ const { readLicenses } = require('../core/licenses');
 const { notificationFor } = require('../core/notify');
 
 const VERSION = require('../../package.json').version;
-const { UpdateManager, selfUpdateSupport } = require('../core/updates');
+const { UpdateManager, selfUpdateSupport, INSTALL_RECORD } = require('../core/updates');
 const { identityFor, displayVersion, shareCryptoKey, profileInUse } = require('../core/identity');
 const { acquireDataLock, alreadyOpenMessage } = require('../core/datalock');
 
@@ -186,6 +186,7 @@ function registerIpc() {
     if (running.size) throw new Error('Close Minecraft first, then install the update.');
     return selfUpdates.install();
   });
+  handle('updates:dismiss', async () => selfUpdates.dismissLastInstall());
   handle('settings:get', async () => ctx.settings.publicView());
   handle('settings:set', async (patch) => ctx.settings.update(patch));
   handle('tasks:list', async () => ({ active: ctx.tasks.list(), history: ctx.tasks.getHistory() }));
@@ -1274,7 +1275,7 @@ function initSelfUpdate() {
   if (support.ok) {
     try { updater = require('electron-updater').autoUpdater; updater.logger = null; } catch { support = { ok: false, reason: 'dev' }; }
   }
-  selfUpdates = new UpdateManager({ version: VERSION, updater, support, autoCheck: () => ctx.settings.get('checkForUpdates') !== false });
+  selfUpdates = new UpdateManager({ version: VERSION, updater, support, recordFile: path.join(ctx.root, INSTALL_RECORD), autoCheck: () => ctx.settings.get('checkForUpdates') !== false });
   selfUpdates.on('state', (st) => send('updates:state', st));
   selfUpdates.start();
 }

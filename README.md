@@ -130,7 +130,7 @@ Junction is **pre-release**. Expect a few rough edges, and please report anythin
 
 - Forge for Minecraft versions older than 1.13 isn't supported (its installers can't run without a window). Fabric, Quilt and vanilla work on old versions.
 - Launchers installed to a non-default folder aren't found automatically. Use *Import → Browse for a folder…* for those.
-- The installed version (the `.exe` installer) checks GitHub for new versions on startup and once a day, and asks before installing. The zip and the `.msi` don't update themselves: get new versions the same way as the first one (see [Download](#download)).
+- The installed version (the `.exe` installer) checks GitHub for new versions on startup and once a day, and never installs anything until you click. The update then runs in the background: Junction closes for a moment and opens again by itself. If you installed it for all users, Windows asks for permission first. The zip and the `.msi` don't update themselves: get new versions the same way as the first one (see [Download](#download)).
 
 ## Publishing a release (maintainer notes)
 

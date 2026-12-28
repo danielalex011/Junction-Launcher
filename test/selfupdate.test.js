@@ -47,12 +47,16 @@ class FakeUpdater extends EventEmitter {
     return [file];
   }
 
-  quitAndInstall(silent, runAfter) { this.calls.push(`install:${silent}:${runAfter}`); }
+  quitAndInstall(silent, runAfter) {
+    this.calls.push(`install:${silent}:${runAfter}`);
+    this.onInstall?.();
+    if (this.installError) this.emit('error', this.installError);
+  }
 }
 
 const mk = (feed, o = {}) => {
   const updater = new FakeUpdater(feed, o.updater);
-  const m = new UpdateManager({ version: o.version || '0.1.51', updater, support: o.support || { ok: true }, autoCheck: o.autoCheck, timers: o.timers });
+  const m = new UpdateManager({ version: o.version || '0.1.51', updater, support: o.support || { ok: true }, autoCheck: o.autoCheck, recordFile: o.recordFile, timers: o.timers });
   return { m, updater };
 };
 const installer = Buffer.from('pretend this is the NSIS installer');
@@ -70,7 +74,7 @@ test('a newer version is found, downloaded in the background and only then offer
   assert.equal(updater.autoDownload, false);
   assert.equal(updater.autoInstallOnAppQuit, false, 'it is not installed when Junction quits either');
   assert.equal(m.install(), true);
-  assert.ok(updater.calls.includes('install:false:true'));
+  assert.ok(updater.calls.includes('install:true:true'), 'silent, and Junction opens again');
 });
 
 test('the same version, or an older one, is "up to date" and downloads nothing', async () => {
@@ -190,9 +194,12 @@ test('wiring: the installer is built with a GitHub feed and latest.yml, main.js 
   assert.match(pkg.scripts['dist:win'], /--publish never/, 'building never uploads anything');
   assert.ok(pkg.dependencies['electron-updater'], 'electron-updater ships inside the app');
   const main = rd('src', 'main', 'main.js');
+  assert.equal(pkg.build.nsis.oneClick, false, 'the first install still shows the full installer');
+  assert.equal(pkg.build.nsis.allowToChangeInstallationDirectory, true, 'with the folder choice');
+  assert.match(main, /handle\('updates:install', async \(\) => \{\s*if \(running\.size\) throw new Error\('Close Minecraft first/, 'blocked while a game runs');
   assert.match(main, /require\('electron-updater'\)/);
   assert.ok(!/autoInstallOnAppQuit\s*=\s*true/.test(main));
-  for (const c of ['updates:state', 'updates:check', 'updates:install']) assert.ok(main.includes(`handle('${c}'`), c);
+  for (const c of ['updates:state', 'updates:check', 'updates:install', 'updates:dismiss']) assert.ok(main.includes(`handle('${c}'`), c);
   assert.match(rd('src', 'main', 'preload.js'), /'updates:state'/);
   assert.match(rd('src', 'renderer', 'index.html'), /<script src="selfupdate\.js">/);
   const ui = rd('src', 'renderer', 'selfupdate.js');
@@ -204,4 +211,127 @@ test('wiring: the installer is built with a GitHub feed and latest.yml, main.js 
   assert.match(rd('src', 'core', 'settings.js'), /checkForUpdates: true/);
   assert.match(rd('README.md'), /latest\.yml/);
   assert.match(rd('README.md'), /Junction-\d+\.\d+\.\d+-win-x64\.exe\.blockmap|\.exe\.blockmap/);
+});
+
+test('the installed electron-updater: quitAndInstall(true, true) runs the installer silently and opens Junction again', () => {
+  const { NsisUpdater } = require('electron-updater/out/NsisUpdater');
+  const u = Object.create(NsisUpdater.prototype); // without the constructor, which needs a running Electron app
+  Object.assign(u, { _logger: { info() {}, warn() {}, error() {} }, quitAndInstallCalled: false, autoRunAppAfterInstall: true });
+  const started = [];
+  u.spawnLog = async (file, args) => { started.push([file, args]); return true; }; // nothing is really started
+  Object.defineProperty(u, 'downloadedUpdateHelper', { value: { file: 'C:\\tmp\\new.exe', packageFile: null, downloadedFileInfo: { isAdminRightsRequired: false } } });
+  const real = u.install;
+  u.install = (...a) => { real.apply(u, a); return false; }; // false: it doesn't go on to quit the app
+  u.quitAndInstall(true, true);
+  assert.deepEqual(started, [['C:\\tmp\\new.exe', ['--updated', '/S', '--force-run']]], 'no /D=: the installer keeps the folder it has on record');
+});
+
+test('the version being installed is written down before Junction closes, and the next start says how it went', async () => {
+  const recordFile = path.join(tmp(), 'update-install.json');
+  const { m, updater } = mk({ version: '0.1.52', bytes: installer }, { recordFile });
+  assert.equal(m.state.lastInstall, null);
+  await m.check();
+  assert.ok(!fs.existsSync(recordFile), 'downloading alone writes nothing');
+  let seen = null;
+  updater.onInstall = () => { seen = JSON.parse(fs.readFileSync(recordFile, 'utf8')); };
+  m.install();
+  assert.equal(seen.version, '0.1.52');
+  assert.equal(seen.from, '0.1.51');
+
+  // The old version is still here: said on every start until it is closed, and never installs or retries by itself.
+  for (let i = 0; i < 2; i++) {
+    const old = mk({ version: '0.1.52', bytes: installer }, { recordFile });
+    assert.deepEqual([old.m.state.lastInstall.result, old.m.state.lastInstall.version], ['failed', '0.1.52']);
+    assert.deepEqual(old.updater.calls, []);
+  }
+  // Try again: downloads, then waits for the click.
+  const again = mk({ version: '0.1.52', bytes: installer }, { recordFile });
+  assert.equal((await again.m.check({ manual: true })).status, 'ready');
+  assert.ok(!again.updater.calls.some((c) => c.startsWith('install')));
+
+  // The new version runs: said once.
+  const done = mk({ version: '0.1.52', bytes: installer }, { recordFile, version: '0.1.52' });
+  assert.deepEqual(done.m.state.lastInstall, { result: 'updated', version: '0.1.52', notesUrl: 'https://github.com/danielalex011/Junction-Launcher/releases/tag/v0.1.52' });
+  assert.ok(!fs.existsSync(recordFile));
+  assert.equal(mk({ version: '0.1.52', bytes: installer }, { recordFile, version: '0.1.52' }).m.state.lastInstall, null);
+});
+
+test('install record: closing the message forgets it, a damaged file is ignored, and a newer version by hand counts as updated', () => {
+  const recordFile = path.join(tmp(), 'update-install.json');
+  const write = (v) => fs.writeFileSync(recordFile, v);
+  write(JSON.stringify({ version: '0.1.52' }));
+  const { m } = mk({ version: '0.1.52', bytes: installer }, { recordFile });
+  m.dismissLastInstall();
+  assert.equal(m.state.lastInstall, null);
+  assert.ok(!fs.existsSync(recordFile));
+  for (const bad of ['{ half', 'null', '{"version":"<b>x</b>"}']) {
+    write(bad);
+    assert.equal(mk({ version: '0.1.52', bytes: installer }, { recordFile }).m.state.lastInstall, null, bad);
+  }
+  write(JSON.stringify({ version: '0.1.52' }));
+  const s = mk({ version: '0.1.53', bytes: installer }, { recordFile, version: '0.1.53' }).m.state;
+  assert.deepEqual([s.lastInstall.result, s.lastInstall.version], ['updated', '0.1.53']);
+});
+
+test('an installer that cannot be started: a plain error, Junction stays open, and the click works again', async () => {
+  const recordFile = path.join(tmp(), 'update-install.json');
+  const { m, updater } = mk({ version: '0.1.52', bytes: installer }, { recordFile });
+  await m.check();
+  updater.installError = new Error('spawn EPERM C:\\secret');
+  assert.throws(() => m.install(), (e) => /could not be started.*Releases page/.test(e.message) && !/EPERM/.test(e.message));
+  assert.ok(!fs.existsSync(recordFile), 'nothing to report at the next start');
+  updater.installError = null;
+  assert.equal(m.install(), true);
+});
+
+test('the bar and the messages: what is said before closing, after a failed install and after a good one', async () => {
+  const { openPage } = require('./fakedom');
+  const base = { supported: true, status: 'idle', current: '0.1.51', version: null, percent: 0, message: '', releasesUrl: 'https://x/releases', lastInstall: null };
+  const open = async (state, { install } = {}) => {
+    const asked = [];
+    const page = openPage(['helpers.js', 'dialogs.js'], { call: async (channel, ...a) => {
+      asked.push([channel, ...a]);
+      if (channel === 'updates:state') return state;
+      if (channel === 'updates:install' && install) return install();
+      return null;
+    } });
+    const bar = page.document.createElement('div');
+    bar.setAttribute('id', 'update-bar');
+    page.document.append(bar);
+    page.document.getElementById = (id) => page.document.querySelector(`#${id}`);
+    page.run(fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'selfupdate.js'), 'utf8'));
+    await page.settle();
+    return { page, bar, asked, toasts: () => page.document.querySelector('#toasts').textContent };
+  };
+
+  const ready = await open({ ...base, status: 'ready', version: '0.1.52' }, { install: () => { throw new Error('Close Minecraft first, then install the update.'); } });
+  assert.match(ready.bar.textContent, /Junction will close for a moment and open again by itself\./);
+  const btn = ready.page.button('Install and restart');
+  // In a browser currentTarget is gone once the handler has waited.
+  const ev = { currentTarget: btn };
+  const click = btn.listeners.click[0](ev);
+  ev.currentTarget = null;
+  await click;
+  assert.match(ready.toasts(), /Close Minecraft first/);
+  assert.equal(btn.disabled, false, 'can be clicked again after closing the game');
+
+  const failed = await open({ ...base, lastInstall: { result: 'failed', version: '0.1.52' } });
+  assert.match(failed.bar.textContent, /The update to 0\.1\.52 didn't finish.*You still have 0\.1\.51/);
+  await failed.page.button('Open the Releases page').click();
+  await failed.page.button('Try again').click();
+  await failed.page.all('button').find((b) => b.getAttribute('aria-label') === 'Close this message').click();
+  assert.deepEqual(failed.asked.slice(1), [['shell:open', 'https://x/releases'], ['updates:check'], ['updates:dismiss']], 'Try again never installs by itself');
+  failed.page.emit('updates:state', { ...base, status: 'error', manual: true, message: 'Could not reach GitHub.', lastInstall: { result: 'failed', version: '0.1.52' } });
+  assert.match(failed.bar.textContent, /Could not reach GitHub/);
+  failed.page.emit('updates:state', { ...base });
+  assert.equal(failed.bar.hidden, true);
+
+  const updated = { ...base, current: '0.1.52', lastInstall: { result: 'updated', version: '0.1.52', notesUrl: 'https://x/v0.1.52' } };
+  const good = await open(updated);
+  good.page.emit('updates:state', updated);
+  assert.equal(good.toasts().match(/Updated to 0\.1\.52/g).length, 1, 'said once');
+  assert.equal(good.bar.hidden, true);
+  assert.ok(good.asked.some((a) => a[0] === 'updates:dismiss'));
+  await good.page.button("What's new").click();
+  assert.deepEqual(good.asked.at(-1), ['shell:open', 'https://x/v0.1.52']);
 });

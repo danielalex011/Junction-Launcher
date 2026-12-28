@@ -10,6 +10,7 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 
 const REPO_URL = 'https://github.com/danielalex011/Junction-Launcher';
+const INSTALL_RECORD = 'update-install.json'; // in the data folder: which version was being installed when Junction closed
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FIRST_CHECK_MS = 20 * 1000; // a little after startup, so the window opens first
 
@@ -95,19 +96,22 @@ class UpdateManager extends EventEmitter {
    * @param {object|null} o.updater  electron-updater's autoUpdater, or null when this build does not update itself
    * @param {{ ok: boolean, reason?: string }} o.support  from selfUpdateSupport()
    * @param {() => boolean} o.autoCheck  "Check for updates automatically"
+   * @param {string|null} [o.recordFile]  where the version being installed is remembered (a silent install can fail without a word)
    * @param {{ setTimeout, setInterval, clearTimeout, clearInterval }} [o.timers]
    */
-  constructor({ version, updater = null, support = { ok: true }, autoCheck = () => true, timers = global, now = () => Date.now() }) {
+  constructor({ version, updater = null, support = { ok: true }, autoCheck = () => true, recordFile = null, timers = global, now = () => Date.now() }) {
     super();
     this.version = version;
     this.updater = support.ok ? updater : null;
     this.autoCheck = autoCheck;
+    this.recordFile = recordFile;
     this.timers = timers;
     this.now = now;
     this.s = {
       status: support.ok ? 'idle' : 'unsupported', // idle | checking | uptodate | downloading | ready | error | unsupported
       current: version, version: null, notesUrl: null, percent: 0, message: '', lastChecked: null, manual: false,
       supported: Boolean(support.ok), reason: support.reason || '', releasesUrl: `${REPO_URL}/releases`,
+      lastInstall: this.updater ? this._readLastInstall() : null, // how the install before this start went: { result: 'updated' | 'failed', version, notesUrl }
     };
     this.pending = null; // the download that finished and passed the checksum: only this can be installed
     this.busy = false;
@@ -120,6 +124,32 @@ class UpdateManager extends EventEmitter {
   _set(patch) {
     this.s = { ...this.s, ...patch };
     this.emit('state', this.state);
+  }
+
+  /**
+   * What became of the install Junction closed for. Running that version (or a newer one) means it worked: said once, then forgotten.
+   * Still an older version means it didn't: the record stays until the user closes the message, or a later start runs the new version.
+   */
+  _readLastInstall() {
+    if (!this.recordFile) return null;
+    let rec;
+    try { rec = JSON.parse(fs.readFileSync(this.recordFile, 'utf8')); } catch { return null; }
+    const order = compareVersions(this.version, rec?.version);
+    if (order === null) { this._forgetInstall(); return null; }
+    const version = order < 0 ? rec.version : this.version;
+    if (order >= 0) this._forgetInstall();
+    return { result: order < 0 ? 'failed' : 'updated', version, notesUrl: `${REPO_URL}/releases/tag/v${version}` };
+  }
+
+  _forgetInstall() {
+    if (this.recordFile) try { fs.rmSync(this.recordFile, { force: true }); } catch { /* read again next time */ }
+  }
+
+  /** The message about the last install was shown ("Updated to …") or closed ("didn't finish"). */
+  dismissLastInstall() {
+    if (!this.s.lastInstall) return;
+    this._forgetInstall();
+    this._set({ lastInstall: null });
   }
 
   _wire() {
@@ -198,9 +228,21 @@ class UpdateManager extends EventEmitter {
   /** The "Install and restart" click. Only a finished, verified download can be installed. */
   install() {
     if (!this.updater || this.s.status !== 'ready' || !this.pending) return false;
-    this.updater.quitAndInstall(false, true); // not silent: the installer shows progress; run Junction again afterwards
+    // Written before Junction closes: nothing can be written afterwards. If that fails, the update itself can still go ahead.
+    if (this.recordFile) try { fs.writeFileSync(this.recordFile, JSON.stringify({ version: this.pending.version, from: this.version, at: this.now() })); } catch { /* see above */ }
+    // An error during the call means the installer never started and Junction stays open. Later ones come while it is closing; the next start reports those.
+    let failed = null;
+    const onError = (e) => { failed = e || new Error('install'); };
+    this.updater.on('error', onError);
+    try {
+      this.updater.quitAndInstall(true, true); // (isSilent, isForceRunAfter): no installer window, and Junction opens again afterwards
+    } catch (e) { onError(e); } finally { this.updater.removeListener('error', onError); }
+    if (failed) {
+      this._forgetInstall();
+      throw new Error('The update could not be started, so nothing was changed. Try again, or download the new version from the Releases page.');
+    }
     return true;
   }
 }
 
-module.exports = { UpdateManager, compareVersions, parseVersion, isPrereleasePhase, selfUpdateSupport, plainUpdateError, expectedSha512, sha512Base64, REPO_URL, DAY_MS, FIRST_CHECK_MS };
+module.exports = { UpdateManager, compareVersions, parseVersion, isPrereleasePhase, selfUpdateSupport, plainUpdateError, expectedSha512, sha512Base64, REPO_URL, INSTALL_RECORD, DAY_MS, FIRST_CHECK_MS };
