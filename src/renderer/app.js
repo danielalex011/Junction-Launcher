@@ -25,6 +25,7 @@ const NAV = [
   { id: 'home', label: 'Home', icon: 'home' },
   { id: 'library', label: 'Library', icon: 'grid' },
   { id: 'browse', label: 'Browse', icon: 'compass' },
+  { id: 'screenshots', label: 'Screenshots', icon: 'camera' },
   { id: 'skins', label: 'Skins', icon: 'shirt' },
   { id: 'settings', label: 'Settings', icon: 'sliders' },
 ];
@@ -54,7 +55,7 @@ async function go(viewName, params = {}) {
   renderNav();
   const token = ++renderToken;
   view().scrollTop = 0;
-  const pages = { home: renderHome, library: renderLibrary, instance: renderInstance, browse: renderBrowse, skins: renderSkins, settings: renderSettings };
+  const pages = { home: renderHome, library: renderLibrary, instance: renderInstance, browse: renderBrowse, screenshots: renderScreenshots, skins: renderSkins, settings: renderSettings };
   try {
     await pages[viewName](params, token);
   } catch (e) {

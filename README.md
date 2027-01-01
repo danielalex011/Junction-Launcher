@@ -96,6 +96,10 @@ Installs and downloads run in the Activity panel with progress, speed and time l
 
 <img src="docs/screenshots/activity.png" alt="The Activity panel showing a modpack download with progress, speed and time left">
 
+### Screenshots
+
+Every picture you take with <kbd>F2</kbd>, from all your instances, on one page: by month or by instance, with search, a large view, copy and delete (to the Recycle Bin).
+
 ### Skins
 
 See your skin and cape in 3D, switch capes, keep a wardrobe of saved skins and a history of every skin you've applied, and import the skin of any player by name.

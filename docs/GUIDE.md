@@ -30,6 +30,7 @@ If you have never used a launcher before: **sign in, make an instance, press Pla
 | **Home** | Your recent instances, an updates bar and popular modpacks. |
 | **Library** | All your instances, with search, sorting and groups. **New instance** makes one; **Import** brings in instances from other launchers. |
 | **Browse** | Search mods, modpacks, resource packs, shaders and data packs. |
+| **Screenshots** | The pictures you took with F2, from all your instances. |
 | **Skins** | Change your skin and cape. |
 | **Settings** | Memory, Java, themes, downloads and more. |
 | **Activity** | Everything that is downloading or installing, with pause and cancel. |
@@ -126,6 +127,12 @@ Nothing changes until you press **Update**. Pick the version for each mod, untic
 <img src="screenshots/activity.png" alt="The Activity panel" width="760">
 
 The **Activity** button shows progress, speed and time left. You can pause, resume or cancel a download, and finished ones stay listed.
+
+---
+
+## Screenshots
+
+Press **F2** in Minecraft to take a picture. They all show up here, whichever instance you took them in, by month or by instance. Search by file name or instance, and click one to see it large (arrow keys step through, **Esc** closes). Under the large picture, or with a right-click in the grid, you can **copy** it, **show it in its folder** or **delete** it. Deleted pictures go to the Recycle Bin.
 
 ---
 

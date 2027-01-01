@@ -15,7 +15,7 @@ function qsFixedItems() {
   const page = (id, label, ic) => ({ id: `page:${id}`, kind: 'page', title: label, sub: 'Page', icon: ic, keywords: [id], run: () => go(id) });
   const act = (id, title, ic, kw, run) => ({ id: `act:${id}`, kind: 'action', title, icon: ic, keywords: kw, run });
   return [
-    page('home', 'Home', 'home'), page('library', 'Library', 'grid'), page('browse', 'Browse', 'compass'), page('skins', 'Skins', 'shirt'), page('settings', 'Settings', 'sliders'),
+    page('home', 'Home', 'home'), page('library', 'Library', 'grid'), page('browse', 'Browse', 'compass'), page('screenshots', 'Screenshots', 'camera'), page('skins', 'Skins', 'shirt'), page('settings', 'Settings', 'sliders'),
     act('new', 'New instance', 'plus', ['create', 'add instance'], () => newInstanceDialog()),
     act('import-file', 'Import a modpack file', 'login', ['import', 'mrpack', 'zip', 'curseforge pack'], () => importPackFile()),
     act('import-launchers', 'Import instances from other launchers', 'login', ['import', 'prism', 'modrinth app', 'curseforge app'], () => importFromLaunchers()),

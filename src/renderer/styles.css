@@ -989,6 +989,22 @@ button.pd-person:hover { background: var(--panel-3); }
 .lb-close { position: absolute; top: 12px; right: 12px; }
 .lb-cap { grid-column: 2; grid-row: 2; text-align: center; padding-top: 12px; display: flex; flex-direction: column; gap: 3px; color: var(--text); }
 .lb-title { font-weight: 700; }
+.lb-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 8px; }
+.lightbox:focus { outline: none; }
+.lightbox ~ .overlay { z-index: 68; } /* a question about the open picture goes on top of it */
+
+/* ---- Screenshots page (screenshots.js); its groups use the Library's .lib-group ---- */
+.shot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
+.shot { content-visibility: auto; contain-intrinsic-size: auto 190px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; min-width: 0; transition: border-color .12s; }
+.shot:hover { border-color: var(--border-hover); }
+.shot-open { display: block; width: 100%; border: 0; padding: 0; background: var(--panel-3); cursor: zoom-in; }
+.shot-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.shot-thumb { aspect-ratio: 16 / 9; overflow: hidden; }
+.shot-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; -webkit-user-drag: none; }
+.shot-thumb .gal-missing { min-height: 0; border-radius: 0; }
+.shot-foot { display: flex; align-items: center; gap: 8px; padding: 9px 8px 9px 12px; }
+.shot-inst { font-weight: 600; font-size: 13px; }
+.shot-when { color: var(--muted); font-size: 12px; margin-top: 1px; }
 
 /* ---- instance icon editor (iconeditor.js) ---- */
 .modal.wide.ie-modal { width: min(780px, 100%); }

@@ -32,6 +32,9 @@ function defaults() {
     contentGroupBy: 'none', // the instance page's Mods / Resource packs / Shaders list: 'none' | 'environment' | 'source'
     librarySort: 'played', // the order of the Library's cards: 'played' | 'name' | 'version' | 'playtime'
     libraryGroupsCollapsed: [], // the Library's instance groups that are folded shut: lower-case names, '' = No group
+    screenshotGroupBy: 'month', // the Screenshots page: 'month' | 'instance'
+    screenshotSort: 'newest', // 'newest' | 'oldest'
+    screenshotGroupsCollapsed: [], // groups folded shut there: "month:2027-01" or "instance:<id>"
     contentGroupsCollapsed: [], // group headers folded shut there, e.g. "environment:client" or "source:mine:curseforge"
   };
 }
@@ -124,6 +127,9 @@ class Settings {
     d.contentGroupsCollapsed = Array.isArray(d.contentGroupsCollapsed) ? [...new Set(d.contentGroupsCollapsed.filter((k) => typeof k === 'string' && k.length < 80))].slice(0, 200) : [];
     if (!['played', 'name', 'version', 'playtime'].includes(d.librarySort)) d.librarySort = 'played';
     d.libraryGroupsCollapsed = Array.isArray(d.libraryGroupsCollapsed) ? [...new Set(d.libraryGroupsCollapsed.filter((k) => typeof k === 'string' && k.length < 80))].slice(0, 200) : [];
+    if (!['month', 'instance'].includes(d.screenshotGroupBy)) d.screenshotGroupBy = 'month';
+    if (!['newest', 'oldest'].includes(d.screenshotSort)) d.screenshotSort = 'newest';
+    d.screenshotGroupsCollapsed = Array.isArray(d.screenshotGroupsCollapsed) ? [...new Set(d.screenshotGroupsCollapsed.filter((k) => typeof k === 'string' && k.length < 80))].slice(0, 500) : [];
     const by = {};
     for (const [k, v] of Object.entries(d.javaByMajor && typeof d.javaByMajor === 'object' ? d.javaByMajor : {})) {
       if (['8', '17', '21', '25'].includes(String(k)) && typeof v === 'string' && v.trim()) by[String(k)] = v.trim();

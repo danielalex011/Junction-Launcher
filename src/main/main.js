@@ -18,6 +18,7 @@ const Themes = require('../renderer/themes');
 const { Home } = require('../core/home');
 const { composeHead, steveHead } = require('../core/skin');
 const { Skins } = require('../core/skins');
+const { Screenshots } = require('../core/screenshots');
 const { compareSources } = require('../core/sources/choose');
 const { descriptionHtml, projectInfo, galleryOf, projectExtras } = require('../core/sources/projectpage');
 const { ErrorLog, scrub } = require('../core/errorlog');
@@ -73,13 +74,14 @@ if (DEV_DATA) {
 const APP_ICON = path.join(__dirname, '..', 'renderer', IDENTITY.icon);
 let win = null;
 const bgDir = () => path.join(ctx.root, 'appearance'); // the chosen background picture (copied here)
-let ctx; let accounts; let skins; let instances; let sources; let content; let templates; let modpacks; let home; let news; let packlink; let secondpack; let depfix; let errorLog; let memLog; let instIcons;
+let ctx; let accounts; let skins; let instances; let sources; let content; let templates; let modpacks; let home; let news; let packlink; let secondpack; let depfix; let errorLog; let memLog; let instIcons; let screenshots;
 const running = new Map();
 const lastHints = new Map(); // instance id -> plain-words reasons the last run failed (kept after the game closes, until the next launch)
 const blockedSessions = new Map();
 let pendingOpenFiles = [];
 
-// Instance pictures stored on disk are shown through junction-icon://<instance-id>/
+// Instance pictures stored on disk are shown through junction-icon://<instance-id>/, and the Screenshots page's pictures through
+// junction-icon://screenshots/<instance-id>/<thumb|full>/<file name> (the same scheme, so the page's CSP stays as it is).
 protocol.registerSchemesAsPrivileged([
   { scheme: 'junction-icon', privileges: { standard: true, secure: true, supportFetchAPI: true } },
   { scheme: 'junction-bg', privileges: { standard: true, secure: true, supportFetchAPI: true } }, // the chosen background picture: junction-bg://bg/?v=<n>
@@ -126,6 +128,40 @@ function accountHead(id) {
     fs.writeFileSync(head, png);
     return png;
   } catch { return null; }
+}
+
+const SHOT_THUMB_WIDTH = 480; // sharp on the widest card at 125% size
+/** What the Screenshots page needs from Electron. Every path comes from core/screenshots.js, which has checked it. */
+const shotTools = {
+  shrink(buf) {
+    let img = nativeImage.createFromBuffer(buf);
+    if (img.isEmpty()) return null;
+    if (img.getSize().width > SHOT_THUMB_WIDTH) img = img.resize({ width: SHOT_THUMB_WIDTH, quality: 'good' });
+    return img.toJPEG(82);
+  },
+  copy(file) {
+    const img = nativeImage.createFromPath(file);
+    if (img.isEmpty()) throw new Error("That picture couldn't be read, so it wasn't copied. Use Show in folder and open it there to check it.");
+    clipboard.writeImage(img);
+  },
+  reveal: (file) => shell.showItemInFolder(file),
+  trash: (file) => shell.trashItem(file),
+};
+
+/** Answers junction-icon://screenshots/<instance-id>/<thumb|full>/<file name>. */
+async function screenshotResponse(pathname) {
+  const notFound = () => new Response('not found', { status: 404 });
+  try {
+    const m = /^\/([a-z0-9-]+)\/(thumb|full)\/([^/]+)$/.exec(pathname);
+    if (!m) return notFound();
+    const name = decodeURIComponent(m[3]);
+    if (m[2] === 'thumb') {
+      const jpg = await screenshots.thumbnail(m[1], name);
+      return jpg ? new Response(jpg, { headers: { 'content-type': 'image/jpeg' } }) : notFound();
+    }
+    const { file, mime } = await screenshots.picture(m[1], name);
+    return new Response(await fs.promises.readFile(file), { headers: { 'content-type': mime } });
+  } catch { return notFound(); } // gone, damaged or refused: the page shows "Picture not available"
 }
 
 /** Refreshes an account's cached head in the background and tells the window when it changed. */
@@ -1123,6 +1159,12 @@ function registerIpc() {
     else { fs.mkdirSync(dir, { recursive: true }); await shell.openPath(dir); }
   });
 
+  // --- screenshots: the page names an instance and a file, core/screenshots.js checks where that really is
+  handle('shots:list', async () => screenshots.list());
+  handle('shots:copy', async (id, file) => screenshots.copy(id, file));
+  handle('shots:show', async (id, file) => screenshots.reveal(id, file));
+  handle('shots:delete', async (id, file) => screenshots.trash(id, file));
+
   // --- instance templates (the recipe of an instance: project IDs, no jar files)
   // Mods that can't start together (library versions, missing mods, clashes, code that uses what isn't there): the check
   // before launch, the review and the fix.
@@ -1406,6 +1448,7 @@ app.whenReady().then(async () => {
   skins = new Skins(ctx, accounts);
   instances = new Instances(ctx);
   instIcons = new InstanceIcons(ctx, instances);
+  screenshots = new Screenshots(ctx, instances, shotTools);
   await instIcons.refreshArt().catch(() => 0); // symbol icons made with older drawings are drawn again (quick: once per drawing update)
   sources = createSources(ctx);
   content = new ContentManager(ctx, instances, sources);
@@ -1429,7 +1472,8 @@ app.whenReady().then(async () => {
   });
   ctx.tasks.on('history', (list) => send('task:history', list));
   protocol.handle('junction-icon', async (req) => {
-    const id = new URL(req.url).hostname;
+    const { hostname: id, pathname } = new URL(req.url);
+    if (id === 'screenshots' && pathname.length > 1) return screenshotResponse(pathname); // an instance called "screenshots" has its icon at "/"
     const file = /^[a-z0-9-]+$/.test(id) ? await instances.iconFile(id) : null;
     if (!file) return new Response('not found', { status: 404 });
     return net.fetch(pathToFileURL(file).toString());

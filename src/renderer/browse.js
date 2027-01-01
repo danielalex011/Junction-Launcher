@@ -672,18 +672,35 @@ function galleryGrid(pics) {
       p.date ? h('div', { class: 'muted small', title: fmtDayTime(p.date) }, fmtDay(p.date)) : null) : null)));
 }
 
-/** One picture large, arrows (and ←/→) to step through, Esc or a click outside to close. */
-function openPictureViewer(pics, start) {
+/**
+ * One picture large, arrows (and ←/→) to step through, Esc or a click outside to close.
+ * actions(picture, viewer) gives buttons to show under it; viewer.remove(picture) takes one out and shows the next.
+ */
+function openPictureViewer(pics, start, { actions = null } = {}) {
   let i = start;
-  const n = pics.length;
+  pics = [...pics];
+  const before = document.activeElement;
   const stage = h('div', { class: 'lb-stage' });
   const cap = h('div', { class: 'lb-cap' });
-  const step = (d) => { i = (i + d + n) % n; paint(); };
+  const step = (d) => { if (pics.length > 1) { i = (i + d + pics.length) % pics.length; paint(); } };
   const prev = h('button', { type: 'button', class: 'lb-nav lb-prev', title: 'Previous picture', onclick: () => step(-1) }, icon('arrowLeft', 22));
   const next = h('button', { type: 'button', class: 'lb-nav lb-next', title: 'Next picture', onclick: () => step(1) }, icon('arrowLeft', 22));
-  const root = h('div', { class: 'lightbox', role: 'dialog', 'aria-label': 'Picture' });
-  const close = () => { window.removeEventListener('keydown', onKey, true); root.remove(); };
+  const root = h('div', { class: 'lightbox', role: 'dialog', 'aria-label': 'Picture', tabindex: '-1' });
+  const close = () => { window.removeEventListener('keydown', onKey, true); root.remove(); before?.focus?.({ preventScroll: true }); };
+  const viewer = {
+    close,
+    remove: (p) => {
+      const at = pics.indexOf(p);
+      if (at < 0) return;
+      pics.splice(at, 1);
+      if (!pics.length) { close(); return; }
+      if (at < i) i--;
+      i = Math.min(i, pics.length - 1);
+      paint();
+    },
+  };
   const onKey = (e) => {
+    if ($('#modal-root').lastElementChild !== root) return; // a question on top of the picture gets the keys
     if (e.key === 'Escape') close();
     else if (e.key === 'ArrowLeft') step(-1);
     else if (e.key === 'ArrowRight') step(1);
@@ -693,16 +710,20 @@ function openPictureViewer(pics, start) {
   };
   function paint() {
     const p = pics[i];
+    prev.hidden = pics.length < 2;
+    next.hidden = pics.length < 2;
     stage.replaceChildren(galleryPicture(p.full, p.title, true));
     cap.replaceChildren(
       p.title ? h('div', { class: 'lb-title' }, p.title) : null,
       p.description && p.description !== p.title ? h('div', { class: 'muted small' }, p.description) : null,
-      h('div', { class: 'muted small' }, `${i + 1} / ${n}${p.date ? ` · ${fmtDay(p.date)}` : ''}`));
+      h('div', { class: 'muted small' }, `${i + 1} / ${pics.length}${p.date ? ` · ${fmtDay(p.date)}` : ''}`),
+      actions ? h('div', { class: 'lb-actions' }, actions(p, viewer)) : null);
   }
-  root.append(h('button', { type: 'button', class: 'lb-close btn ghost icon', title: 'Close (Esc)', onclick: close }, icon('x')), n > 1 ? prev : null, stage, n > 1 ? next : null, cap);
+  root.append(h('button', { type: 'button', class: 'lb-close btn ghost icon', title: 'Close (Esc)', onclick: close }, icon('x')), prev, stage, next, cap);
   root.addEventListener('mousedown', (e) => { if (e.target === root || e.target === stage) close(); });
   window.addEventListener('keydown', onKey, true);
   $('#modal-root').append(root);
   paint();
-  return { close };
+  root.focus();
+  return viewer;
 }

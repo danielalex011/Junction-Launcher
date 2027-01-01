@@ -7,6 +7,7 @@ const TOUR_STEPS = [
   { target: '[data-nav="home"]', title: 'Home', text: 'Your recent instances, an updates bar and popular modpacks. An instance is your own copy of Minecraft, with its own mods and worlds.' },
   { target: '[data-nav="library"]', title: 'Library', text: 'All your instances in one place. Make a new one here, or bring instances over from another launcher. Press Play on a card to start the game.' },
   { target: '[data-nav="browse"]', title: 'Browse', text: 'Search mods, modpacks, resource packs and shaders on Modrinth and CurseForge at the same time, then press Install.' },
+  { target: '[data-nav="screenshots"]', title: 'Screenshots', text: 'The pictures you take with F2 in Minecraft, from all your instances in one place. Look at them large, copy one or find its file.' },
   { target: '[data-nav="skins"]', title: 'Skins', text: 'Change your skin and cape, keep skins in a wardrobe and go back to an old one any time.' },
   { target: '[data-nav="settings"]', title: 'Settings', text: 'Memory, Java, downloads, and Appearance with themes and colours. The defaults are fine, so you can ignore this at first.' },
   { target: '#qs-btn', title: 'Search from anywhere', text: 'Press Ctrl+K on any page to find an instance, a mod or a setting. Type a few letters and press Enter.' },

@@ -1,6 +1,7 @@
 'use strict';
 // Dev script: starts the real app against a COPY of a data folder and checks that the account chip
-// (and the Skins page's account button) open their menus from every page. Prints any window errors.
+// (and the Skins page's account button) open their menus from every page, and that the Screenshots page
+// works at the smallest and largest interface size. Prints any window errors.
 //
 //   node tools/ui-check.js "%APPDATA%\Junction\data"     # copied first, the original is never touched
 //   node tools/ui-check.js --demo                         # uses tools/seed-demo.js data instead
@@ -11,6 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { sweepOld, removeFolder, stopChild } = require('./tmpclean');
+const { addShots } = require('./fake-shots');
 
 const root = path.join(__dirname, '..');
 const arg = process.argv[2];
@@ -38,7 +40,8 @@ const startedAt = Date.now();
 const port = 9300 + Math.floor(Math.random() * 500);
 function start() {
   if (arg === '--demo') execFileSync(process.execPath, [path.join(__dirname, 'seed-demo.js'), data], { stdio: 'ignore' });
-  else fs.cpSync(arg, data, { recursive: true, filter: (s) => !/[\/](runtimes|cache|libraries|assets|versions)$/.test(s) && !/[\/]instances[\/][^\/]+[\/](saves|.minecraft)$/.test(s) });
+  else fs.cpSync(arg, data, { recursive: true, filter: (s) => !/[\/](runtimes|cache|libraries|assets|versions)$/.test(s) && !/[\/]instances[\/][^\/]+[\/](saves|.minecraft)$/.test(s) && !/[\\/]minecraft[\\/]screenshots$/.test(s) }); // no real screenshots: made-up ones below
+  addShots(data, 30);
   const electron = require('electron');
   child = spawn(electron, [root, `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(tmp, 'ud')}`], {
     env: { ...process.env, JUNCTION_DATA: data }, stdio: 'ignore',
@@ -87,7 +90,7 @@ async function connect() {
 
   const instId = await run('call("inst:list").then((l) => l[0]?.id || null)');
   const tabs = ['general', 'appearance', 'memory', 'java', 'storage', 'about'];
-  const pages = [['home', '{}'], ['library', '{}'], ['browse', '{}'], ['skins', '{}'], ...tabs.map((t) => ['settings', `{ tab: '${t}' }`])];
+  const pages = [['home', '{}'], ['library', '{}'], ['browse', '{}'], ['screenshots', '{}'], ['skins', '{}'], ...tabs.map((t) => ['settings', `{ tab: '${t}' }`])];
   if (instId) pages.splice(2, 0, ['instance', `{ id: ${JSON.stringify(instId)} }`]);
   else console.log('(no instance in this data folder, skipping the instance page)');
 
@@ -111,6 +114,47 @@ async function connect() {
     console.log(`${name === 'settings' ? `settings/${/tab: '([a-z]+)'/.exec(params)[1]}` : name}: chip menu ${text ? 'opens' : 'DOES NOT OPEN'}`);
   }
 
+  // Screenshots: thumbnails load, nothing sticks out sideways, and the large view opens, steps and closes, at the smallest and largest size.
+  // Delete is only opened and cancelled, and Copy isn't pressed: this check never touches the Recycle Bin or the clipboard.
+  if (instId) {
+    const sizeBefore = await run('state.settings.appearance.scale');
+    for (const size of [90, 125]) {
+      await run(`changeAppearance({ scale: ${size} }); go('screenshots').then(() => new Promise((r) => setTimeout(r, 1500)))`);
+      const r = await run(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const key = async (k) => { window.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); await wait(400); };
+        const big = () => document.querySelector('.lightbox .lb-stage img');
+        const out = { cards: document.querySelectorAll('.shot').length };
+        const thumbs = [...document.querySelectorAll('.shot-thumb img')];
+        out.thumbs = thumbs.filter((i) => i.naturalWidth > 0 && i.naturalWidth <= 480).length;
+        out.full = thumbs.filter((i) => !i.src.includes('/thumb/')).length;
+        const v = document.querySelector('#view');
+        const nav = document.querySelector('#sidebar');
+        out.sideways = v.scrollWidth > v.clientWidth + 1 || nav.scrollHeight > nav.clientHeight + 1;
+        document.querySelector('.shot-open').click(); await wait(600);
+        const first = big()?.src;
+        out.opens = (big()?.naturalWidth || 0) > 0;
+        const fits = [...document.querySelectorAll('.lb-actions button')].map((b) => b.getBoundingClientRect());
+        out.buttons = fits.length === 3 && fits.every((b) => b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth);
+        await key('ArrowRight'); out.steps = Boolean(big()) && big().src !== first;
+        await key('ArrowLeft'); out.back = big()?.src === first;
+        document.querySelector('.lb-actions .danger').click(); await wait(200);
+        const ask = document.querySelector('.modal');
+        const box = ask?.getBoundingClientRect();
+        out.asks = Boolean(ask) && /Recycle Bin/.test(ask.innerText) && ask.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await wait(200);
+        out.cancels = !document.querySelector('.modal') && Boolean(big());
+        await key('Escape'); out.closes = !document.querySelector('.lightbox');
+        out.kept = (await call('shots:list')).shots.length;
+        return out;
+      })()`);
+      const good = r.cards === 30 && r.kept === 30 && r.thumbs > 0 && !r.full && !r.sideways && ['opens', 'buttons', 'steps', 'back', 'asks', 'cancels', 'closes'].every((k) => r[k]);
+      if (!good) failures.push(`Screenshots at ${size}%: ${JSON.stringify(r)}`);
+      console.log(`screenshots at ${size}%: ${good ? 'OK' : 'NOT OK'} (${r.thumbs} of ${r.cards} thumbnails loaded so far)`);
+    }
+    await run(`changeAppearance({ scale: ${sizeBefore} })`);
+  }
+
   // Auto-save: a valid number is saved and the "Saved" note shows; a wrong one shows an error and is not saved.
   await run("go('settings', { tab: 'storage' }).then(() => new Promise((r) => setTimeout(r, 800)))");
   const typeInto = (sel, v) => run(`(async () => { const i = document.querySelector(${JSON.stringify(sel)}); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input', { bubbles: true })); await new Promise((r) => setTimeout(r, 1200)); return [document.querySelector('.set-saved')?.textContent, [...document.querySelectorAll('.field-error')].map((e) => e.textContent).join('|')]; })()`);
@@ -132,6 +176,6 @@ async function connect() {
     for (const l of fresh) failures.push(`Logged: ${l.slice(0, 220)}`);
   }
   if (failures.length) { console.error(`\nFAILED:\n- ${failures.join('\n- ')}`); return finish(1); }
-  console.log('\nOK: the account menus open from every page, no window errors.');
+  console.log('\nOK: the account menus open from every page, the Screenshots page works, no window errors.');
   return finish(0);
 })().catch((e) => { console.error(e); return finish(1); });

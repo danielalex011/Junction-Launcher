@@ -357,6 +357,7 @@ on('inst:state', ({ id, state: st, exit, error }) => {
   if (error && !/already running/.test(error)) { /* already toasted by caller */ }
   if (state.view === 'library' || state.view === 'home') go(state.view);
   if (state.view === 'instance' && state.params.id === id) refreshInstanceHeader();
+  if (state.view === 'screenshots' && !st) refreshScreenshots(); // the game closed: there may be new ones
 });
 
 on('inst:log', ({ id, lines }) => {
