@@ -15,15 +15,15 @@ const JunctionThemes = (function themesModule() {
   const mk = (id, name, hint, v) => ({ id, name, hint, colors: Object.fromEntries(KEYS.map((k, i) => [k, v[i]])) });
   //                                bg         sidebar    panel      panel2     panel3     chip       border     text       muted      faint
   const PRESETS = [
-    mk('midnight', 'Midnight', 'The default', ['#111317', '#171a20', '#171a20', '#1d2128', '#252a33', '#252a33', '#2a303a', '#e7e9ee', '#9aa3b2', '#6b7383']),
+    mk('midnight', 'Midnight', 'The default', ['#111317', '#0c0e12', '#171a20', '#1d2128', '#252a33', '#252a33', '#2a303a', '#e7e9ee', '#9aa3b2', '#6b7383']),
     mk('oled', 'OLED Black', 'Pure black', ['#000000', '#07080a', '#0a0b0d', '#111317', '#1a1d22', '#1a1d22', '#23272e', '#eceef2', '#9ea5b1', '#6a7180']),
-    mk('slate', 'Slate', 'Soft blue-grey', ['#1a1f27', '#202630', '#202630', '#272e3a', '#313a49', '#313a49', '#38414f', '#e8ecf2', '#a3adbd', '#76819a']),
-    mk('deepslate', 'Deepslate', 'Neutral stone grey', ['#17181a', '#1e1f22', '#1e1f22', '#26282b', '#313337', '#313337', '#3a3c41', '#e6e6e8', '#a0a2a8', '#727479']),
-    mk('nether', 'Nether', 'Dark netherrack red', ['#1a0d0e', '#230f11', '#230f11', '#2d1416', '#3b1c1f', '#3b1c1f', '#4a2427', '#f3e4e2', '#c9a5a1', '#98736f']),
-    mk('end', 'End', 'Deep purple', ['#0f0c18', '#151022', '#151022', '#1c162d', '#271f3d', '#271f3d', '#302749', '#ebe7f5', '#aca4c7', '#7b7397']),
-    mk('ocean', 'Ocean', 'Deep sea blue', ['#0a141c', '#0f1c27', '#0f1c27', '#142636', '#1c3347', '#1c3347', '#234059', '#e3eef5', '#98b4c8', '#6a8ba5']),
-    mk('forest', 'Forest', 'Dark green', ['#0f1611', '#151f18', '#151f18', '#1b281f', '#253628', '#253628', '#2c4032', '#e6efe8', '#a1b9a8', '#738e7b']),
-    mk('cherry', 'Cherry', 'Dark rose', ['#1a1015', '#23151c', '#23151c', '#2d1b24', '#3b2530', '#3b2530', '#4a2d3a', '#f5e6ec', '#cca5b5', '#9b7584']),
+    mk('slate', 'Slate', 'Soft blue-grey', ['#1a1f27', '#151a21', '#202630', '#272e3a', '#313a49', '#313a49', '#38414f', '#e8ecf2', '#a3adbd', '#76819a']),
+    mk('deepslate', 'Deepslate', 'Neutral stone grey', ['#17181a', '#121315', '#1e1f22', '#26282b', '#313337', '#313337', '#3a3c41', '#e6e6e8', '#a0a2a8', '#727479']),
+    mk('nether', 'Nether', 'Dark netherrack red', ['#1a0d0e', '#14090a', '#230f11', '#2d1416', '#3b1c1f', '#3b1c1f', '#4a2427', '#f3e4e2', '#c9a5a1', '#98736f']),
+    mk('end', 'End', 'Deep purple', ['#0f0c18', '#0b0812', '#151022', '#1c162d', '#271f3d', '#271f3d', '#302749', '#ebe7f5', '#aca4c7', '#7b7397']),
+    mk('ocean', 'Ocean', 'Deep sea blue', ['#0a141c', '#070f16', '#0f1c27', '#142636', '#1c3347', '#1c3347', '#234059', '#e3eef5', '#98b4c8', '#6a8ba5']),
+    mk('forest', 'Forest', 'Dark green', ['#0f1611', '#0a110c', '#151f18', '#1b281f', '#253628', '#253628', '#2c4032', '#e6efe8', '#a1b9a8', '#738e7b']),
+    mk('cherry', 'Cherry', 'Dark rose', ['#1a1015', '#140b10', '#23151c', '#2d1b24', '#3b2530', '#3b2530', '#4a2d3a', '#f5e6ec', '#cca5b5', '#9b7584']),
     mk('light', 'Light', 'Bright and clean', ['#f3f4f7', '#ffffff', '#ffffff', '#f6f7fa', '#e8eaf0', '#e8eaf0', '#d6dae3', '#1a1d24', '#515968', '#7a8292']),
   ];
   const PRESET_IDS = PRESETS.map((p) => p.id);
@@ -76,18 +76,19 @@ const JunctionThemes = (function themesModule() {
     const st = {};
     for (const [name, v] of Object.entries(light ? STATUS_LIGHT : STATUS_DARK)) st[name] = readable(v, surfaces, light);
     const font = a && a.font;
+    const faint = readable(k.faint, [k.bg, k.sidebar, k.panel, k.panel2], light); // hints carry real information (last played, help texts), so they must be readable too
     return {
       '--bg': k.bg, '--sidebar': k.sidebar, '--panel': k.panel, '--panel-2': k.panel2, '--panel-3': k.panel3, '--chip': k.chip,
       // solid copies: a background picture or the translucent window makes the working variables see-through, menus and dialogs keep these
       '--t-bg': k.bg, '--t-sidebar': k.sidebar, '--t-panel': k.panel, '--t-panel-2': k.panel2, '--t-panel-3': k.panel3,
-      '--border': k.border, '--border-hover': C.mix(k.border, k.text, 0.2), '--text': k.text, '--muted': k.muted, '--faint': k.faint,
+      '--border': k.border, '--border-hover': C.mix(k.border, k.text, 0.2), '--text': k.text, '--muted': k.muted, '--faint': faint,
       '--accent': acc.accent, '--accent-2': acc.accent, '--accent-hover': acc.hover, '--accent-ink': acc.ink,
       '--good': st.good, '--warn': st.warn, '--bad': st.bad, '--mr': st.mr, '--cf': st.cf, '--combo': st.combo, '--info': st.info, '--orange': st.orange,
       '--good-ink': C.readableInk(st.good), '--bad-ink': C.readableInk(st.bad),
       '--selection': C.mix(k.bg, acc.accent, light ? 0.3 : 0.45), '--scroll': k.panel3,
       '--log-bg': light ? k.panel2 : C.mix(k.bg, '#000000', 0.4),
       '--font-body': font === 'system' ? 'system-ui, sans-serif' : '"Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Inter", Roboto, sans-serif',
-      '--font-head': font === 'pixel' ? '"Pixelify Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif' : 'inherit',
+      '--font-head': font === 'pixel' ? '"Pixelify Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif' : font === 'system' ? 'inherit' : '"Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif',
     };
   }
 

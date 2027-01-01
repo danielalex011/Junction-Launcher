@@ -7,6 +7,9 @@ const { describeError } = require('../http');
 const RANK = { release: 0, beta: 1, alpha: 2 };
 const SITE = { modrinth: 'Modrinth', curseforge: 'CurseForge' };
 const DAY = 864e5;
+const LOADER_LABEL = { fabric: 'Fabric', quilt: 'Quilt', forge: 'Forge', neoforge: 'NeoForge' };
+/** "fabric, neoforge" -> "Fabric, NeoForge", as the rest of the window writes them. */
+const loaderNames = (s) => s.split(', ').map((l) => LOADER_LABEL[l] || l).join(', ');
 
 /** The version Install picks from a (newest-first) list: best release type, then newest. Modpacks: newest release, else newest. */
 function pickVersion(list, type) {
@@ -92,7 +95,7 @@ function differences(options, { type, mcVersion } = {}) {
     const mcA = list(a.version.gameVersions); const mcB = list(b.version.gameVersions);
     if (mcA && mcB && newestMc(a.version.gameVersions) !== newestMc(b.version.gameVersions)) notes.push(`Different Minecraft versions: ${mcA} on ${SITE[a.source]}, ${mcB} on ${SITE[b.source]}.`);
     const lA = list(a.version.loaders); const lB = list(b.version.loaders);
-    if (lA && lB && lA !== lB) notes.push(`Different loaders: ${lA} on ${SITE[a.source]}, ${lB} on ${SITE[b.source]}.`);
+    if (lA && lB && lA !== lB) notes.push(`Different loaders: ${loaderNames(lA)} on ${SITE[a.source]}, ${loaderNames(lB)} on ${SITE[b.source]}.`);
   }
   return notes;
 }

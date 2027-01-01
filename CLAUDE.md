@@ -99,6 +99,7 @@ Data flow for a feature: core function → `handle('x:y', …)` in main.js → `
 - `hidden` works on anything because styles.css forces `[hidden] { display: none !important; }`. Keep that rule: without it `.btn` and friends show "hidden" elements.
 - CSS order matters: generic rules like `.list { overflow: hidden }` and `.item { grid-template-columns }` come later in styles.css than some specific ones. Use compound selectors (`.list.upd-list`, `.item.upd-row`) for overrides.
 - Local instance pictures are served through the `junction-icon://<instance-id>/` protocol (allowed in the CSP).
+- Play and Install inside `.card` are tinted until the card is hovered or focused. Use a filled button only for the page's one main action. Settings most people never need go in a folded Advanced part that opens by itself when something in it is set.
 
 ## Working cheaply
 

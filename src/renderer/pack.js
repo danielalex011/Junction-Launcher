@@ -85,7 +85,7 @@ function packHero(inst, token) {
         h('div', { class: 'row wrap', style: { gap: '8px', marginTop: '10px' } }, pill, undoSlot),
         meta),
       h('div', { class: 'ph-actions' },
-        h('button', { class: 'btn icon', type: 'button', title: 'Open folder', onclick: () => call('inst:openFolder', inst.id) }, icon('folder', 18)),
+        h('button', { class: 'btn', type: 'button', title: 'Open folder', onclick: () => call('inst:openFolder', inst.id) }, icon('folder'), 'Folder'),
         h('button', { class: 'btn icon', type: 'button', title: 'More', onclick: (e) => instanceMenu(e.currentTarget, inst) }, icon('more', 18)),
         h('span', { id: 'inst-play' }, playButton(inst, 'lg')))));
 

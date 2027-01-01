@@ -1,6 +1,6 @@
 'use strict';
 // A short guided tour of the app: a spotlight on each part of the sidebar with a few plain words about it.
-// Start it with startTour() (Home, Settings → About and Ctrl+K do). Plain script: shares one global scope with the other src/renderer files (load order is in index.html).
+// Start it with startTour() (Home, Settings → Help & about and Ctrl+K do). Plain script: shares one global scope with the other src/renderer files (load order is in index.html).
 
 const TOUR_STEPS = [
   { title: 'Welcome to Junction', text: 'A quick tour, about a minute. Junction installs mods and modpacks from Modrinth and CurseForge and starts Minecraft for you. You can stop any time with Esc.' },
@@ -14,7 +14,7 @@ const TOUR_STEPS = [
   { target: '#activity-btn', title: 'Activity', text: 'Every download and install shows up here with progress and time left. You can pause or cancel from this panel.' },
   { target: '#account-chip', title: 'Your account', text: 'Sign in with the Microsoft account you bought Minecraft with, or switch between accounts. Your password never goes through Junction.' },
   { target: '#theme-btn', title: 'Make it yours', text: 'The paintbrush opens Appearance: ten themes, accent colours, a background picture and more.' },
-  { title: 'That is it', text: 'Sign in, make an instance, press Play. Replay this tour any time from Settings → About, or press Ctrl+K and type "tour".' },
+  { title: 'That is it', text: 'Sign in, make an instance, press Play. Replay this tour any time from Settings → Help & about, or press Ctrl+K and type "tour".' },
 ];
 
 const tourUi = { root: null, index: 0, keys: null, resize: null, before: null };

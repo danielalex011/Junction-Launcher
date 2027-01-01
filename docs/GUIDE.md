@@ -4,7 +4,7 @@ A short tour of what everything does. The pictures use demo data.
 
 If you have never used a launcher before: **sign in, make an instance, press Play.** Everything below is detail.
 
-**Prefer to be shown inside the app?** Junction has a one-minute guided tour: click **Take a quick tour of the app** on an empty Home page, use **Settings → About → Take the tour**, or press **Ctrl+K** and type *tour*. It lights up each part of the sidebar and says what it does. Use **Next** and **Back** or the arrow keys, and **Esc** to stop.
+**Prefer to be shown inside the app?** Junction has a one-minute guided tour: click **Take a quick tour** on an empty Home page, use **Settings → Help & about → Take the tour**, or press **Ctrl+K** and type *tour*. It lights up each part of the sidebar and says what it does. Use **Next** and **Back** or the arrow keys, and **Esc** to stop.
 
 ---
 
@@ -27,7 +27,7 @@ If you have never used a launcher before: **sign in, make an instance, press Pla
 | Button | What it does |
 | --- | --- |
 | **Search (Ctrl+K)** | Finds your instances, mods and settings from anywhere. Type a few letters and press Enter. |
-| **Home** | Your recent instances, an updates bar and popular modpacks. |
+| **Home** | The instance you played last with a big **Play** button, an updates bar, your other instances, Minecraft news and popular modpacks. The first time, it shows three steps to get started. |
 | **Library** | All your instances, with search, sorting and groups. **New instance** makes one; **Import** brings in instances from other launchers. |
 | **Browse** | Search mods, modpacks, resource packs, shaders and data packs. |
 | **Screenshots** | The pictures you took with F2, from all your instances. |
@@ -55,7 +55,7 @@ Click the account at the bottom left and choose **Add Microsoft account**. You s
 
 - **Start from:** *Blank*, a *Template* you saved before, or a *Modpack + template*.
 - **Mod loader:** a one-line hint under the buttons tells you what each one is.
-- **Minecraft version** and **Loader version:** the newest is picked for you.
+- **Minecraft version:** the newest is picked for you. The loader version is too; to choose another one, open **Advanced: loader version**.
 - **The picture** next to the name: click it to choose another one (see [Instance pictures](#instance-pictures)).
 
 Press **Create**, then **Play** on its card. The first launch downloads the game and the right Java by itself, so it takes a few minutes.
@@ -92,12 +92,14 @@ Some CurseForge authors only allow downloads from their own page. Junction then 
 
 <img src="screenshots/modpack-content.png" alt="An instance's Content tab" width="760">
 
-Click an instance card to open it. The **Content** tab lists everything installed:
+Click an instance card to open it. The **Content** tab lists everything installed, with **Mods**, **Resource packs** and **Shaders** in a row at the top. Plain Minecraft (Vanilla) has no Mods list, because it can't run mods: pick a mod loader in the instance's **Settings** tab to add some.
 
-- The filters sort **From the pack**, **Added by you**, **Changed** (you edited a pack file) and **Turned off**.
+- In a modpack, the filters sort **From the pack**, **Added by you**, **Changed** (you edited a pack file) and **Turned off**.
 - The switch on a row turns a mod off without deleting it.
 - A padlock means the file belongs to the modpack: it changes only when the pack updates.
 - **Check for updates** looks at both sites. **Add mods** and **Add files** put more in.
+
+The **Settings** tab has the name, Minecraft version, loader, memory and window size. Java and JVM arguments are under **Advanced**, which most people never need. The **⋯** menu has the rest: rename, duplicate, export and delete.
 
 ---
 
@@ -165,7 +167,8 @@ Works from every page. Try a mod name, an instance, or a setting like *theme*, *
 <img src="screenshots/settings.png" alt="Settings, Downloads and storage" width="760">
 
 - **Memory:** how much RAM the game may use. The default is sensible; raise it for big modpacks.
-- **Java:** Junction downloads the right Java for you. Change it only if you know why.
+- **General:** the start page, which sites to search, and whether beta and alpha versions of mods count as updates.
+- **Java:** Junction downloads the right Java for you. Change it only if you know why; the choices are under **Advanced**.
 - **Downloads & storage:** parallel downloads, a speed limit, how many update backups to keep, the cache, free space, and **Open** for your data folder.
 
 Your instances, accounts and settings live in `%APPDATA%\Junction\data`. Delete Junction and that folder is still there.
@@ -188,4 +191,4 @@ Open the instance's **Logs** tab. The **Crash Assistant** card says what most li
 - **The game closes at once:** open the instance's **Logs** tab and read the Crash Assistant card (see [When the game crashes](#when-the-game-crashes)).
 - **A download failed:** the Activity panel has a **Retry** button. For a broken modpack, open its **⋯** menu and choose **Repair modpack**.
 - **Windows says "Windows protected your PC":** the installer is not code-signed yet. Click **More info, then Run anyway**.
-- **Ask for help:** Settings → About → **Copy debug info** gives you text without passwords or tokens to paste into an issue.
+- **Ask for help:** Settings → Help & about → **Copy debug info** gives you text without passwords or tokens to paste into an issue.

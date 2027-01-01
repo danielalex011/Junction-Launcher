@@ -35,6 +35,8 @@ async function renderBrowse(params, token) {
     inst = await call('inst:get', params.instanceId).catch(() => null);
   }
   if (params.type) browseState.type = params.type;
+  else if (!inst && !browseState.visited && !(await call('inst:list').catch(() => [0])).length) browseState.type = 'modpack'; // nothing to add a mod to yet, so start with what can be installed on its own
+  browseState.visited = true;
   if (typeof params.query === 'string') browseState.query = params.query; // from the quick search's "Search Browse for…" row
   if (inst) {
     browseState.gameVersion = inst.mcVersion;
@@ -264,11 +266,11 @@ async function renderBrowse(params, token) {
       h('button', { class: 'btn sm', type: 'button', onclick: () => go('instance', { id: inst.id, tab: browseState.type }) }, icon('arrowLeft', 14), 'Back to instance')) : null,
     h('div', { class: 'row wrap' }, h('div', { class: 'search' }, icon('search', 18), input), typeSeg),
     h('div', { class: 'filters' },
-      select([{ value: '', label: 'All versions' }, ...versions.map((v) => ({ value: v.id, label: v.id }))], browseState.gameVersion, (v) => { browseState.gameVersion = v; doSearch(); }, { disabled: Boolean(inst) }),
-      select(SEARCH_SORTS, browseState.sort, (v) => { browseState.sort = v; doSearch(); }),
+      h('label', { class: 'flabel' }, 'Minecraft', select([{ value: '', label: 'All versions' }, ...versions.map((v) => ({ value: v.id, label: v.id }))], browseState.gameVersion, (v) => { browseState.gameVersion = v; doSearch(); }, { disabled: Boolean(inst) })),
+      h('label', { class: 'flabel' }, 'Sort by', select(SEARCH_SORTS, browseState.sort, (v) => { browseState.sort = v; doSearch(); })),
       filtersBtn,
       h('div', { class: 'grow' }),
-      srcToggle('modrinth'), srcToggle('curseforge')));
+      h('span', { class: 'flabel' }, 'Search on', srcToggle('modrinth'), srcToggle('curseforge'))));
   view().replaceChildren(top, h('div', { class: 'browse-body' }, h('div', { class: 'browse-layout' }, h('div', { class: 'browse-main' }, chipsBox, noteBox, warnBox, results, more), panel)));
   // the filter panel sticks just under the search bar, whatever height that is
   const fitPanel = () => view().style.setProperty('--browse-top-h', `${top.offsetHeight}px`);
@@ -383,19 +385,19 @@ function installFromDialog(hit, alts, target) {
       if (remember.checked) {
         try {
           state.settings = await call('settings:set', { preferredSource: o.source });
-          toast(`Saved: Install will use ${SRC[o.source]} from now on. You can change this in Settings → Sources.`);
+          toast(`Saved: Install will use ${SRC[o.source]} from now on. You can change this in Settings → General.`);
         } catch (e) { toast(e.message, 'error'); }
       }
       m.close();
       resolve({ source: o.source, projectId: o.projectId });
     };
-    const card = (o) => {
+    const card = (o, main) => {
       const v = o.version;
       const rows = [];
       if (v) {
         rows.push(h('div', { class: 'sc-ver' }, v.name || v.versionNumber));
         rows.push(h('div', { class: 'sc-meta' },
-          h('span', { class: `badge plain ${v.releaseType === 'release' ? 'good' : 'warn'}` }, v.releaseType),
+          h('span', { class: `badge plain ${v.releaseType === 'release' ? '' : 'warn'}` }, v.releaseType),
           h('span', null, v.date ? `${fmtDay(v.date)} (${ago(v.date)})` : ''),
           v.downloads != null ? h('span', null, icon('download', 12), ` ${fmtNum(v.downloads)}`) : null,
           v.size ? h('span', null, fmtBytes(v.size)) : null));
@@ -408,7 +410,7 @@ function installFromDialog(hit, alts, target) {
       return h('div', { class: `src-card ${v ? '' : 'off'}` },
         h('div', { class: 'row', style: { gap: '8px' } }, sourceBadge(o.source, o.url), o.newer ? h('span', { class: 'badge good plain' }, 'Newer') : null),
         ...rows,
-        v ? h('button', { class: 'btn primary', type: 'button', onclick: () => pick(o) }, v.manualDownload ? icon('external') : icon('download'), v.manualDownload && !isPack ? `Open on ${SRC[o.source]}` : `Install from ${SRC[o.source]}`) : null);
+        v ? h('button', { class: `btn${main ? ' primary' : ''}`, type: 'button', onclick: () => pick(o) }, v.manualDownload ? icon('external') : icon('download'), v.manualDownload && !isPack ? `Open on ${SRC[o.source]}` : `Install from ${SRC[o.source]}`) : null);
     };
     call('browse:compareSources', { alts, type: hit.type, instanceId: target?.id }).then((r) => {
       const usable = r.options.filter((o) => o.version);
@@ -419,9 +421,9 @@ function installFromDialog(hit, alts, target) {
           ? h('div', { class: 'notice info' }, icon('info'), `Only ${SRC[r.only]} has a version${where} that fits, so that's the one to install.`)
           : h('p', { class: 'muted', style: { margin: 0 } }, isPack ? 'On both sites. This is the newest version of the pack on each.' : `On both sites. This is the version Junction would install${target ? ` into ${target.name}` : ''} from each.`);
       body.replaceChildren(intro,
-        h('div', { class: 'src-cols' }, r.options.map(card)),
+        h('div', { class: 'src-cols' }, r.options.map((o) => card(o, usable.length === 1 ? o === usable[0] : Boolean(o.newer)))), // one filled button at most: the newer one
         r.notes.length ? h('ul', { class: 'sc-notes' }, r.notes.map((n) => h('li', null, n))) : null,
-        usable.length ? h('label', { class: 'check' }, remember, 'Remember my choice (change it later in Settings → Sources)') : null,
+        usable.length ? h('label', { class: 'check' }, remember, 'Remember my choice (change it later in Settings → General)') : null,
         h('div', { class: 'row', style: { justifyContent: 'flex-end' } }, h('button', { class: 'btn ghost', type: 'button', onclick: () => m.close() }, 'Cancel')));
     }).catch((e) => body.replaceChildren(h('div', { class: 'notice warn' }, icon('alert'), e.message)));
   });
@@ -548,13 +550,13 @@ async function projectDialog(hit, { instance = null, tab = 'about', onInstalled 
           return h('div', { class: 'item current' },
             h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis' }, v.name || v.versionNumber), h('div', { class: 'i-file ellipsis' }, file?.filename || '')),
             h('div', { class: 'i-ver ellipsis' }, `${v.gameVersions.slice(0, 3).join(', ')}${v.loaders.length ? ` · ${v.loaders.map((l) => LOADER[l] || l).join(', ')}` : ''}`),
-            h('div', null, h('span', { class: `badge plain ${v.releaseType === 'release' ? 'good' : 'warn'}` }, v.releaseType), h('div', { class: 'i-file', title: fmtDayTime(v.date) }, ago(v.date))),
+            h('div', null, h('span', { class: `badge plain ${v.releaseType === 'release' ? '' : 'warn'}` }, v.releaseType), h('div', { class: 'i-file', title: fmtDayTime(v.date) }, ago(v.date))),
             h('div', { class: 'i-actions' }, h('span', { class: 'badge good plain' }, icon('check', 12), 'Installed')));
         }
         return h('div', { class: 'item' },
           h('div', { style: { minWidth: 0 } }, h('div', { class: 'i-title ellipsis' }, v.name || v.versionNumber), h('div', { class: 'i-file ellipsis' }, file?.filename || '')),
-          h('div', { class: 'i-ver ellipsis', title: `${v.gameVersions.join(', ')} · ${v.loaders.join(', ')}` }, `${v.gameVersions.slice(0, 3).join(', ')}${v.gameVersions.length > 3 ? '…' : ''}${v.loaders.length ? ` · ${v.loaders.map((l) => LOADER[l] || l).join(', ')}` : ''}`),
-          h('div', null, h('span', { class: `badge plain ${v.releaseType === 'release' ? 'good' : 'warn'}` }, v.releaseType), h('div', { class: 'i-file', title: fmtDayTime(v.date) }, ago(v.date))),
+          h('div', { class: 'i-ver ellipsis', title: `${v.gameVersions.join(', ')} · ${v.loaders.map((l) => LOADER[l] || l).join(', ')}` }, `${v.gameVersions.slice(0, 3).join(', ')}${v.gameVersions.length > 3 ? '…' : ''}${v.loaders.length ? ` · ${v.loaders.map((l) => LOADER[l] || l).join(', ')}` : ''}`),
+          h('div', null, h('span', { class: `badge plain ${v.releaseType === 'release' ? '' : 'warn'}` }, v.releaseType), h('div', { class: 'i-file', title: fmtDayTime(v.date) }, ago(v.date))),
           h('div', { class: 'i-actions' }, h('button', {
             class: 'btn sm primary', type: 'button', onclick: async (e) => {
               e.currentTarget.disabled = true;
@@ -623,8 +625,8 @@ function projectInfoPanel(project, site, { onViewAll } = {}) {
     h('div', { class: 'pd-latest' },
       h('div', { class: 'ellipsis pd-name', title: l.name }, l.name || l.versionNumber),
       h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } },
-        h('span', { class: `badge plain ${l.releaseType === 'release' ? 'good' : l.releaseType === 'beta' ? 'warn' : 'bad'}` }, l.releaseType),
-        h('span', { class: 'muted small' }, [l.gameVersion, ...(l.loaders || [])].join(' · ')),
+        h('span', { class: `badge plain ${l.releaseType === 'release' ? '' : l.releaseType === 'beta' ? 'warn' : 'bad'}` }, l.releaseType),
+        h('span', { class: 'muted small' }, [l.gameVersion, ...(l.loaders || []).map((x) => LOADER[x] || x)].join(' · ')),
         l.date ? h('span', { class: 'muted small' }, whenEl(l.date)) : null)),
     onViewAll ? h('button', { type: 'button', class: 'btn sm ghost pd-viewall', onclick: onViewAll }, 'View all versions') : null);
 

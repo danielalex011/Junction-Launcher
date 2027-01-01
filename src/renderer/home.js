@@ -32,20 +32,36 @@ async function refreshHome(token, force = false) {
   } catch { /* offline: keep showing the cache */ } finally { homeUi.refreshing = false; }
 }
 
-/** The three first steps for someone who has never used the launcher. The first one ticks itself once an account exists. */
+/**
+ * The first visit: three steps in the order they happen. Step 2 offers the three ways to start as buttons that say who they are for,
+ * the easiest first. Step 1 ticks itself once an account exists.
+ */
 function getStartedSteps() {
-  const step1 = h('li', { class: 'gs-step' });
+  const step1 = h('div', { class: 'gs-step' });
   const draw = (hasAccount) => step1.replaceChildren(
     h('span', { class: `gs-num${hasAccount ? ' done' : ''}` }, hasAccount ? icon('check', 13) : '1'),
-    h('span', { class: 'grow' }, hasAccount ? 'You are signed in.' : 'Sign in with the Microsoft account you bought Minecraft with.'),
-    hasAccount ? null : h('button', { class: 'btn sm primary', type: 'button', onclick: () => microsoftLogin() }, icon('login', 14), 'Sign in'));
+    h('div', { class: 'grow' }, h('h2', null, hasAccount ? 'You are signed in' : 'Sign in'),
+      hasAccount ? null : h('div', { class: 'muted' }, 'Use the Microsoft account you bought Minecraft with.')),
+    hasAccount ? null : h('button', { class: 'btn primary', type: 'button', onclick: () => microsoftLogin() }, icon('login', 15), 'Sign in'));
   draw(false);
   call('accounts:list').then((r) => draw(r.accounts.length > 0)).catch(() => {});
-  return h('ol', { class: 'gs-steps', 'aria-label': 'First steps' },
+  const way = (ico, title, text, onclick, tag) => h('button', { class: 'gs-way', type: 'button', onclick },
+    h('span', { class: 'gs-way-ico' }, icon(ico, 22)),
+    h('span', { class: 'gs-way-title' }, title, tag ? h('span', { class: 'badge plain' }, tag) : null),
+    h('span', { class: 'muted' }, text));
+  return h('div', { class: 'gs' },
     step1,
-    h('li', { class: 'gs-step' }, h('span', { class: 'gs-num' }, '2'), h('span', { class: 'grow' }, 'Create an instance (a separate copy of Minecraft) or install a modpack.')),
-    h('li', { class: 'gs-step' }, h('span', { class: 'gs-num' }, '3'), h('span', { class: 'grow' }, 'Press Play. Junction downloads everything the game needs the first time.')),
-    h('li', { class: 'gs-tour' }, h('button', { class: 'btn ghost sm', type: 'button', onclick: () => startTour() }, icon('compass', 14), 'Take a quick tour of the app')));
+    h('div', { class: 'gs-step top' }, h('span', { class: 'gs-num' }, '2'),
+      h('div', { class: 'grow' }, h('h2', null, 'Choose what to play'),
+        h('div', { class: 'muted' }, 'Each one becomes its own copy of Minecraft, called an instance. You can have as many as you like.'),
+        h('div', { class: 'gs-ways' },
+          way('box', 'A modpack', 'Mods that someone already picked and tested together.', () => go('browse', { type: 'modpack' }), 'Easiest with mods'),
+          way('play', 'Plain Minecraft', 'The normal game, without mods.', () => newInstanceDialog({ loader: 'vanilla' })),
+          way('puzzle', 'Your own mods', 'Start empty and add the mods you want.', () => newInstanceDialog({ loader: 'fabric' }))),
+        h('button', { class: 'btn ghost sm', type: 'button', onclick: () => importFromLaunchers() }, icon('login', 14), 'I already play with another launcher'))),
+    h('div', { class: 'gs-step' }, h('span', { class: 'gs-num' }, '3'),
+      h('div', { class: 'grow' }, h('h2', null, 'Press Play'), h('div', { class: 'muted' }, 'Junction downloads everything the game needs the first time, Java too.')),
+      h('button', { class: 'btn ghost sm', type: 'button', onclick: () => startTour() }, icon('compass', 14), 'Take a quick tour')));
 }
 
 function homeSection(title, sub, ...kids) {
@@ -99,7 +115,24 @@ function updateRows(updates) {
   return rows;
 }
 
-/** A compact instance card for the sideways row (also what the Library grid uses, with `badge` from the cache). */
+/**
+ * "Jump back in": the instance you played last, big, at the top of Home. Its own icon, blown up, is the picture behind it.
+ * Home has one filled button, and this is it: the Play buttons on the small cards stay quiet until you point at them.
+ */
+function resumeCard(inst, badge) {
+  const open = () => go('instance', { id: inst.id });
+  const played = [`Played ${ago(inst.lastPlayed)}`, inst.playtimeMs ? `${fmtDuration(inst.playtimeMs)} in total` : null].filter(Boolean).join(' · ');
+  return h('section', { class: `resume${isCombined(inst) ? ' combined' : ''}`, 'aria-label': 'Jump back in', oncontextmenu: (e) => instanceContextMenu(e, inst) },
+    h('div', { class: 'resume-art', 'aria-hidden': 'true' }, avatar(inst)),
+    instAvatar(inst, 'lg'),
+    h('div', { class: 'grow resume-text' },
+      h('h2', null, h('button', { class: 'resume-name', type: 'button', title: inst.name, onclick: open }, inst.name)),
+      h('div', { class: 'muted' }, instSubtitle(inst)),
+      h('div', { class: 'row wrap resume-meta' }, h('span', { class: 'muted small' }, played), badge)),
+    playButton(inst, 'lg'));
+}
+
+/** A compact instance card for the sideways row: the update badge if there is one, otherwise when it was last played. */
 function instanceCard(inst, badge) {
   const open = () => go('instance', { id: inst.id });
   return h('div', { class: `card srow-card inst-card${isCombined(inst) ? ' combined' : ''}`, tabindex: 0, role: 'link', title: instSubtitle(inst), onclick: open, oncontextmenu: (e) => instanceContextMenu(e, inst),
@@ -108,7 +141,7 @@ function instanceCard(inst, badge) {
     h('div', { class: 'grow' },
       h('div', { class: 'c-name', title: inst.name }, inst.name),
       h('div', { class: 'c-sub ellipsis' }, `${LOADER[(inst.loader || {}).type] || 'Vanilla'} · ${inst.mcVersion}`))),
-  h('div', { class: 'c-foot' }, h('span', { class: 'row chips' }, badge, inst.pack ? sourceBadge(inst.pack.source === 'file' ? 'file' : inst.pack.source) : null, addedBadge(inst, inst.addedCount)), playButton(inst, 'sm')));
+  h('div', { class: 'c-foot' }, h('span', { class: 'row chips' }, badge || h('span', { class: 'ellipsis' }, inst.lastPlayed ? agoShort(inst.lastPlayed) : 'Never played')), playButton(inst, 'sm')));
 }
 
 // ---------------------------------------------------------------- Minecraft news
@@ -170,7 +203,7 @@ function updatesBar(d) {
   const list = updateRows(d.updates);
   const onlyPack = !modsOnly && list.length === 1;
   const reviewAllBtn = modsOnly || onlyPack
-    ? h('button', { class: 'btn sm primary', type: 'button', onclick: (e) => (modsOnly ? reviewAllUpdates(e.currentTarget) : reviewHomeUpdates(list[0].review, e.currentTarget)) }, icon('arrowUp', 14), modsOnly ? 'Review all' : 'Review')
+    ? h('button', { class: 'btn sm', type: 'button', onclick: (e) => (modsOnly ? reviewAllUpdates(e.currentTarget) : reviewHomeUpdates(list[0].review, e.currentTarget)) }, icon('arrowUp', 14), modsOnly ? 'Review all' : 'Review')
     : null;
   const toggle = h('button', { class: `btn ghost icon sm upd-toggle${open ? ' open' : ''}`, type: 'button', 'aria-expanded': String(open), title: open ? 'Hide the list' : 'Show the list',
     onclick: () => { homeUi.updOpen = !homeUi.updOpen; saveUpdOpen(homeUi.updOpen); if (homeUi.cache) drawHome(homeUi.cache, renderTokenNow()); } }, icon('chevronDown', 16));
@@ -197,27 +230,26 @@ function drawHome(d, token) {
   const sections = [];
   if (!d.empty && state.settings?.appearance && !state.settings.appearance.themeCardDismissed) sections.push(themeCard()); // a brand-new person sees the first steps, not the colour choices
 
+  let newsHost = null;
   if (state.settings?.showNews !== false) {
-    const host = h('div', { class: 'news-host' });
-    sections.push(host);
-    fillNews(host, token);
+    newsHost = h('div', { class: 'news-host' });
+    fillNews(newsHost, token);
   }
 
   if (d.empty) {
-    sections.push(homeSection('Welcome to Junction', null, h('div', { class: 'empty' },
-      h('h2', null, 'No instances yet'),
-      h('div', null, 'Make your own, or install a modpack from Modrinth or CurseForge.'),
-      getStartedSteps(),
-      h('div', { class: 'row wrap' },
-        h('button', { class: 'btn primary lg', type: 'button', onclick: () => newInstanceDialog() }, icon('plus'), 'New instance'),
-        h('button', { class: 'btn lg', type: 'button', onclick: () => go('browse', { type: 'modpack' }) }, icon('box'), 'Browse modpacks')))));
+    sections.push(h('section', { class: 'home-sec', 'aria-label': 'Get started' }, getStartedSteps()));
   } else {
-    sections.push(h('div', { class: 'home-sec upd-sec-home' }, updatesBar(d)));
     const badges = badgeMap(d.updates);
-    sections.push(homeSection('Your instances',
+    const last = d.recent[0]?.lastPlayed ? d.recent[0] : null; // never played anything yet: no big card
+    const rest = last ? d.recent.slice(1) : d.recent;
+    if (last) sections.push(h('div', { class: 'home-sec' }, resumeCard(last, updateBadge(last.id, badges[last.id]))));
+    sections.push(h('div', { class: 'home-sec upd-sec-home' }, updatesBar(d)));
+    if (rest.length) sections.push(homeSection(last ? 'More instances' : 'Your instances',
       h('button', { class: 'btn ghost sm', type: 'button', onclick: () => go('library') }, 'See all →'),
-      scrollRow(d.recent.map((inst) => instanceCard(inst, updateBadge(inst.id, badges[inst.id]))), { label: 'Your instances', cardWidth: '232px' })));
+      scrollRow(rest.map((inst) => instanceCard(inst, updateBadge(inst.id, badges[inst.id]))), { label: 'Your instances', cardWidth: '232px' })));
   }
+
+  if (newsHost) sections.push(newsHost);
 
   const hits = d.popular || [];
   sections.push(homeSection('Popular modpacks',
@@ -226,7 +258,7 @@ function drawHome(d, token) {
       : h('div', { class: 'home-note' }, homeUi.refreshing ? 'Loading popular modpacks…' : 'Popular modpacks will show up here once Junction can reach Modrinth or CurseForge.')));
 
   view().replaceChildren(h('div', { class: 'page page-full home' },
-    h('div', { class: 'page-head' }, h('h1', null, 'Home')), ...sections));
+    h('div', { class: 'page-head' }, h('h1', null, d.empty ? 'Welcome to Junction' : 'Home')), ...sections));
 }
 
 function popularCard(hit) {

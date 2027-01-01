@@ -6,7 +6,7 @@
   --border: #2a303a;
   --text: #e7e9ee;
   --muted: #9aa3b2;
-  --faint: #6b7383;
+  --faint: #828a99;
   --accent: #8ea2ff;
   --accent-2: #6f86ff;
   --accent-ink: #0d1020;
@@ -17,13 +17,13 @@
   --cf: #f16436;
   --combo: #c9a0ff; /* Modpack + template: used for nothing else on a card (accent is blue, update badge uses the accent) */
   /* The theme engine (appearance.js + themes.js) sets all of these from the chosen theme; these are the Midnight values. */
-  --sidebar: #171a20; --chip: #252a33; --border-hover: var(--border-hover); --info: #6fb8ff; --orange: #ffb86f; --good-ink: #04160d; --bad-ink: #1d0607;
+  --sidebar: #0c0e12; --chip: #252a33; --border-hover: var(--border-hover); --info: #6fb8ff; --orange: #ffb86f; --good-ink: #04160d; --bad-ink: #1d0607;
   --selection: #3a4a8a; --scroll: #252a33; --log-bg: #0b0d10;
-  --t-bg: #111317; --t-sidebar: #171a20; --t-panel: #171a20; --t-panel-2: #1d2128; --t-panel-3: #252a33;
+  --t-bg: #111317; --t-sidebar: #0c0e12; --t-panel: #171a20; --t-panel-2: #1d2128; --t-panel-3: #252a33;
   --font-body: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Inter", Roboto, sans-serif; --font-head: inherit;
   --dev-badge: #ffcc33; --dev-badge-ink: #15181f; /* Junction Dev's DEV badge: the same yellow in every theme, like its icon */
-  --radius: 10px;
-  --radius-sm: 7px;
+  --radius: 12px;
+  --radius-sm: 8px;
   font-family: var(--font-body);
   font-size: 14px;
   color: var(--text);
@@ -52,7 +52,8 @@ body.sb-compact .brand .dev-badge { position: absolute; transform: translate(12p
 #nav { display: flex; flex-direction: column; gap: 2px; }
 .nav-btn { display: flex; align-items: center; gap: 10px; background: none; border: 0; padding: 9px 10px; border-radius: var(--radius-sm); color: var(--muted); cursor: pointer; text-align: left; font-weight: 500; }
 .nav-btn:hover { background: var(--panel-2); color: var(--text); }
-.nav-btn.active { background: var(--panel-3); color: var(--text); }
+.nav-btn.active { background: var(--panel-3); color: var(--text); font-weight: 600; }
+.nav-btn.active .ico { color: var(--accent); }
 .nav-btn .ico { color: inherit; }
 .spacer { flex: 1; }
 .activity-btn { display: flex; align-items: center; gap: 10px; background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; cursor: pointer; text-align: left; color: var(--text); min-width: 0; }
@@ -132,7 +133,7 @@ body.sb-compact .brand .dev-badge { position: absolute; transform: translate(12p
 .page { padding: 26px 32px 48px; max-width: var(--browse-w, 1760px); margin: 0 auto; }
 .page.page-full { max-width: none; }
 .page-head { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
-.page-head h1 { font-size: 24px; margin: 0; font-weight: 700; flex: 1; }
+.page-head h1 { font-size: 28px; line-height: 1.2; letter-spacing: -.01em; margin: 0; font-weight: 700; flex: 1; }
 .muted { color: var(--muted); }
 .faint { color: var(--faint); }
 .small { font-size: 12px; }
@@ -206,9 +207,9 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .pill { font-size: 11px; padding: 2px 7px; border-radius: 5px; background: var(--panel-3); color: var(--muted); }
 
 /* ---------- home ---------- */
-.home-sec { margin-bottom: 20px; }
+.home-sec { margin-bottom: 28px; }
 .home-sec-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
-.home-sec-head h2 { font-size: 16px; margin: 0; font-weight: 700; }
+.home-sec-head h2 { font-size: 18px; margin: 0; font-weight: 700; }
 .home-sec-head .btn:last-child { margin-left: auto; }
 .home-card .home-sum { color: var(--muted); font-size: 12px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 35px; }
 .home-note { color: var(--muted); padding: 10px 4px; }
@@ -293,6 +294,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .card .c-top { display: flex; gap: 12px; align-items: center; }
 .card .c-name { font-weight: 700; font-size: 15px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; line-height: 1.3; }
 .card .c-sub { color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.card .c-played { color: var(--faint); font-size: 12px; margin-top: 2px; }
 .card .c-foot > .row { white-space: nowrap; min-width: 0; }
 .card .c-foot > .btn { flex-shrink: 0; }
 .card .c-foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--faint); font-size: 12px; }
@@ -309,8 +311,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .state-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 18%, transparent); }
 
 /* ---------- instance page ---------- */
-.inst-head { display: flex; gap: 18px; align-items: center; margin-bottom: 18px; }
-.inst-head h1 { margin: 0; font-size: 24px; }
+.inst-head { display: flex; gap: 20px; align-items: center; margin-bottom: 18px; padding: 22px 24px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); } /* the same frame as a modpack's header (.pack-hero) */
+.inst-head h1 { margin: 0; font-size: 26px; line-height: 1.2; letter-spacing: -.01em; }
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
 .tabs button { background: none; border: 0; padding: 10px 14px; cursor: pointer; color: var(--muted); font-weight: 600; border-bottom: 2px solid transparent; margin-bottom: -1px; display: flex; gap: 7px; align-items: center; }
 .tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
@@ -769,9 +771,9 @@ body.square *:not(.spinner):not(.state-dot), body.square *::before, body.square 
 .page.set-page { max-width: 1120px; }
 .set-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 28px; align-items: start; }
 .set-tabs { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 16px; }
-.set-tab { background: none; border: 0; text-align: left; padding: 9px 12px; border-radius: var(--radius); color: var(--muted); font-weight: 600; cursor: pointer; border-left: 3px solid transparent; }
+.set-tab { background: none; border: 0; text-align: left; padding: 9px 12px; border-radius: var(--radius-sm); color: var(--muted); font-weight: 600; cursor: pointer; }
 .set-tab:hover { background: var(--panel-2); color: var(--text); }
-.set-tab.on { background: var(--panel-3); color: var(--text); border-left-color: var(--accent); }
+.set-tab.on { background: var(--panel-3); color: var(--text); }
 .set-body { min-width: 0; }
 .set-saved { font-size: 12.5px; font-weight: 600; color: var(--good); min-height: 18px; }
 .set-saved.saving { color: var(--muted); }
@@ -824,13 +826,38 @@ details.lic pre { white-space: pre-wrap; font-size: 11.5px; color: var(--muted);
 .badge.combo { color: var(--combo); background: color-mix(in srgb, var(--combo) 14%, transparent); border: 1px solid color-mix(in srgb, var(--combo) 45%, transparent); padding: 1px 8px 1px 6px; }
 .badge.combo .ico { display: inline-flex; }
 /* chips wrap onto a second line instead of being cut off; the Play button keeps its size */
-.card .c-foot > .row.chips { flex: 1 1 auto; flex-wrap: wrap; row-gap: 4px; white-space: normal; }
+.card .c-foot > .row.chips { margin: 0; flex: 1 1 auto; flex-wrap: wrap; row-gap: 4px; white-space: normal; }
 .card .c-foot > .row.chips .badge, .card .c-foot > .row.chips .upd-badge { flex: 0 0 auto; }
-/* Home's narrow cards: the chips get their own full-width line above the Play button, so nothing is squeezed */
-.inst-card .c-foot { flex-wrap: wrap; }
-.inst-card .c-foot > .row.chips { flex: 1 1 100%; }
-.inst-card .c-foot > .row.chips:empty { display: none; }
-.inst-card .c-foot > .btn { margin-left: auto; }
+.card .c-foot > .btn { margin-left: auto; }
+
+/* ---------- one filled button per view ----------
+   Play and Install on cards are tinted until the card is pointed at or focused, so a page of cards is about the instances, not the buttons. */
+.card .btn.good:not(:disabled) { background: color-mix(in srgb, var(--good) 12%, transparent); border-color: transparent; color: var(--good); }
+.home-card .btn.primary:not(:disabled) { background: color-mix(in srgb, var(--accent) 12%, transparent); border-color: transparent; color: var(--accent); }
+.card:hover .btn.good:not(:disabled), .card:focus-within .btn.good:not(:disabled) { background: var(--good); color: var(--good-ink); }
+.home-card:hover .btn.primary:not(:disabled), .home-card:focus-within .btn.primary:not(:disabled) { background: var(--accent); color: var(--accent-ink); }
+
+/* Browse results: the same, a page of twenty filled buttons says nothing about which one matters */
+.result .btn.primary:not(:disabled) { background: color-mix(in srgb, var(--accent) 12%, transparent); border-color: transparent; color: var(--accent); }
+.result:hover .btn.primary:not(:disabled), .result:focus-within .btn.primary:not(:disabled) { background: var(--accent); color: var(--accent-ink); }
+
+/* ---------- Home: jump back in ---------- */
+.resume { position: relative; overflow: hidden; display: flex; align-items: center; gap: 24px; min-height: 176px; padding: 28px 32px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
+.resume.combined { border-color: var(--combo); }
+.resume > :not(.resume-art) { position: relative; z-index: 1; }
+/* the icon blown up with hard pixel edges, fading out before it reaches the text */
+.resume-art { position: absolute; right: 0; top: 50%; width: min(620px, 52%); aspect-ratio: 1; transform: translateY(-50%); opacity: .3; pointer-events: none; -webkit-mask-image: linear-gradient(90deg, transparent, #000 75%); mask-image: linear-gradient(90deg, transparent, #000 75%); }
+.resume-art .avatar { width: 100%; height: 100%; border-radius: 0; font-size: 0; image-rendering: pixelated; }
+.resume .avatar.lg { width: 112px; height: 112px; border-radius: 20px; font-size: 44px; }
+.resume h2 { margin: 0 0 4px; font: 700 28px/1.2 var(--font-head); letter-spacing: -.01em; }
+.resume-name { background: none; border: 0; padding: 0; font: inherit; letter-spacing: inherit; text-align: left; cursor: pointer; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.resume-name:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.resume-meta { margin-top: 10px; }
+.resume > .btn { font-size: 16px; padding: 14px 28px; flex: none; }
+@media (max-width: 1000px) { .resume { min-height: 0; padding: 20px; gap: 16px; } .resume .avatar.lg { width: 72px; height: 72px; border-radius: 14px; font-size: 30px; } .resume h2 { font-size: 22px; } .resume > .btn { padding: 11px 18px; font-size: 14px; } }
+
+/* keyboard focus looks the same everywhere */
+.btn:focus-visible, .nav-btn:focus-visible, .set-tab:focus-visible, .tabs button:focus-visible, .subtabs button:focus-visible, .seg button:focus-visible, .chip:focus-visible, .upd-badge:focus-visible, .resume-name:focus-visible, .card:focus-visible, .qs-btn:focus-visible, .activity-btn:focus-visible, .account-chip:focus-visible, .theme-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ---------- themes, fonts, motion ---------- */
 @font-face { font-family: "Pixelify Sans"; src: url("vendor/PixelifySans-700.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; } /* SIL Open Font License 1.1, see vendor/LICENSE-PixelifySans.txt */
@@ -879,12 +906,19 @@ body.sb-compact .acct-wrap .theme-btn { width: 100%; height: 34px; }
 .yours .yours-foot { margin-top: 8px; }
 .th-warn[hidden] { display: none; }
 
-.gs-steps { list-style: none; margin: 4px auto 6px; padding: 0; display: flex; flex-direction: column; gap: 8px; width: min(560px, 100%); text-align: left; }
-.gs-step { display: flex; align-items: center; gap: 12px; background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; }
-.gs-num { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--panel-3); color: var(--text); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+.gs { display: flex; flex-direction: column; gap: 12px; }
+.gs-step { display: flex; align-items: center; gap: 16px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; }
+.gs-step.top { align-items: flex-start; }
+.gs-step h2 { margin: 0 0 2px; font: 700 16px/1.35 var(--font-head); }
+.gs-num { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--panel-3); color: var(--text); display: grid; place-items: center; font-size: 13px; font-weight: 700; }
 .gs-num.done { background: var(--good); color: var(--good-ink); }
-
-.gs-tour { list-style: none; text-align: center; margin-top: 2px; }
+.gs-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 16px 0 10px; }
+.gs-way { display: flex; flex-direction: column; gap: 6px; padding: 16px; text-align: left; line-height: 1.45; background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
+.gs-way:hover { border-color: var(--accent); background: var(--panel-3); }
+.gs-way:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.gs-way-ico { color: var(--accent); }
+.gs-way-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; }
+.gs-way .badge { background: color-mix(in srgb, var(--text) 10%, transparent); }
 #tour { position: fixed; inset: 0; z-index: 130; }
 #tour.centered { background: rgba(0, 0, 0, .62); }
 .tour-spot { position: fixed; border-radius: 12px; pointer-events: none; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .62), 0 0 0 2px var(--accent); transition: left .18s, top .18s, width .18s, height .18s; }
@@ -1097,3 +1131,25 @@ button.pd-person:hover { background: var(--panel-3); }
 .notice.bad.crash-card .btn .ico { color: inherit; } /* only the card's own alert icon is red */
 .crash-lines summary { cursor: pointer; font-size: 12px; color: var(--muted); }
 .crash-lines pre { margin: 6px 0 0; max-height: 180px; overflow: auto; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--panel-3); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---------- finding your way ---------- */
+.page-intro { margin: -12px 0 20px; max-width: 70ch; color: var(--muted); line-height: 1.5; }
+.flabel { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.flabel select { color: var(--text); font-size: 13px; font-weight: 400; }
+.set-group { padding: 16px 12px 4px; color: var(--faint); font-size: 12px; font-weight: 600; }
+.set-group:first-child { padding-top: 0; }
+.set-group.gap { padding: 6px 0; }
+/* a section that is folded until somebody needs it */
+.section.fold > summary { cursor: pointer; font: 700 15px/1.3 var(--font-head); border-radius: var(--radius-sm); }
+.section.fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.section.fold[open] > summary { margin-bottom: 12px; }
+.section.fold:not([open]) { padding-bottom: 18px; }
+.sub-section { padding: 18px 0; border-top: 1px solid var(--border); }
+.sub-section:last-child { padding-bottom: 0; }
+.sub-section h3 { margin: 0 0 4px; font-size: 14px; }
+.sub-section > p { margin: 0 0 14px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+/* Save stays in view, however long the page is */
+.inst-save { position: sticky; bottom: 0; z-index: 3; margin: 0 -4px; padding: 12px 4px; background: linear-gradient(transparent, var(--t-bg) 30%); }
+/* over a picture or the translucent window a solid strip would show as a slab, so only the button floats there */
+body.has-bg .inst-save, body.translucent .inst-save { background: none; pointer-events: none; }
+body.has-bg .inst-save .btn, body.translucent .inst-save .btn { pointer-events: auto; }

@@ -195,6 +195,8 @@ async function newInstanceDialog(preset = {}) {
   };
   const mcSelectWrap = h('div');
   const loaderVerWrap = h('div');
+  // Folded: the picked loader version is right for nearly everyone. It opens by itself when the loader can't be used, so the reason is seen.
+  const loaderVerBox = h('details', { class: 'adv' }, h('summary', null, 'Advanced: loader version'), loaderVerWrap);
   const status = h('div', { class: 'hint' });
 
   const renderMcSelect = () => {
@@ -202,17 +204,20 @@ async function newInstanceDialog(preset = {}) {
   };
   async function loadLoaderVersions() {
     loaderVersion = null;
+    loaderVerBox.hidden = loader === 'vanilla';
     if (loader === 'vanilla') { loaderVerWrap.replaceChildren(h('div', { class: 'hint' }, 'No mod loader — plain Minecraft.')); status.textContent = ''; return; }
     loaderVerWrap.replaceChildren(loading('Fetching versions…'));
     try {
       const { list, default: def } = await call('loader:versions', loader, mc);
       if (!list.length) {
+        loaderVerBox.open = true;
         loaderVerWrap.replaceChildren(h('div', { class: 'notice warn' }, icon('alert'), `${LOADER[loader]} isn't available for Minecraft ${mc}.`));
         return;
       }
       loaderVersion = def;
       loaderVerWrap.replaceChildren(select(list.map((v) => ({ value: v.version, label: `${v.version}${v.recommended ? '  (recommended)' : ''}${!v.stable ? '  (beta)' : ''}` })), def, (v) => { loaderVersion = v; }));
     } catch (e) {
+      loaderVerBox.open = true;
       loaderVerWrap.replaceChildren(h('div', { class: 'notice warn' }, icon('alert'), e.message));
     }
   }
@@ -383,13 +388,12 @@ async function newInstanceDialog(preset = {}) {
       (() => {
         gameFields.append(
           h('div', { class: 'field' }, h('span', { class: 'small muted', style: { fontWeight: 600 } }, 'Mod loader'), seg, loaderHint),
-          h('div', { class: 'form-grid' },
-            h('label', { class: 'field' }, h('span', { class: 'row' }, h('span', { class: 'grow' }, 'Minecraft version'), snapToggle), mcSelectWrap),
-            h('label', { class: 'field' }, 'Loader version', loaderVerWrap)),
+          h('label', { class: 'field' }, h('span', { class: 'row' }, h('span', { class: 'grow' }, 'Minecraft version'), snapToggle), mcSelectWrap),
+          loaderVerBox,
           status);
         return gameFields;
       })(),
-      h('div', { class: 'hint' }, 'Tip: you can also start from a modpack in Browse → Modpacks, then add or remove mods freely.'),
+      h('div', { class: 'hint' }, 'Want a finished modpack instead? ', h('button', { class: 'linklike', type: 'button', onclick: () => { m.close(); go('browse', { type: 'modpack' }); } }, 'Browse modpacks')),
     ],
     actions: [
       { label: 'Cancel', class: 'ghost' },

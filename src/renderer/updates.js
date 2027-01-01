@@ -10,7 +10,7 @@ const CHANNELS = [
 ];
 
 function releaseBadge(t) {
-  return h('span', { class: `badge plain ${t === 'release' ? 'good' : t === 'beta' ? 'warn' : 'bad'}` }, t || 'release');
+  return h('span', { class: `badge plain ${!t || t === 'release' ? '' : t === 'beta' ? 'warn' : 'bad'}` }, t || 'release');
 }
 
 /** The review window for one instance's updates. */

@@ -23,14 +23,17 @@ async function renderInstance(params, token) {
   if (inst.state) state.running.set(id, inst.state);
   if (inst.linked) { await renderPackInstance(inst, params, token); return; }
   const tabs = [
-    { id: 'mod', label: 'Mods', icon: 'box', hide: inst.loader?.type === 'vanilla' },
-    { id: 'resourcepack', label: 'Resource packs', icon: 'grid' },
-    { id: 'shader', label: 'Shaders', icon: 'compass' },
+    { id: 'content', label: 'Content', icon: 'box' },
     { id: 'worlds', label: 'Worlds', icon: 'globe' },
     { id: 'logs', label: 'Logs', icon: 'terminal' },
     { id: 'settings', label: 'Settings', icon: 'sliders' },
-  ].filter((t) => !t.hide);
-  const activeTab = tabs.find((t) => t.id === tab) ? tab : tabs[0].id;
+  ];
+  // Mods, resource packs and shaders are one tab with a row of kinds under it, the same as on a modpack's page (pack.js).
+  // Links still name the kind itself ({ tab: 'shader' }), so activeTab stays the kind.
+  const vanilla = inst.loader?.type === 'vanilla' || !inst.loader?.type;
+  const kinds = ['mod', 'resourcepack', 'shader'].filter((k) => k !== 'mod' || !vanilla);
+  const activeTab = kinds.includes(tab) || ['worlds', 'logs', 'settings'].includes(tab) ? tab : kinds[0];
+  const inContent = kinds.includes(activeTab);
   const content = h('div');
   const iconBtn = h('button', {
     class: 'avatar-edit', type: 'button', title: 'Change picture (or drop an image here)',
@@ -44,12 +47,12 @@ async function renderInstance(params, token) {
       h('div', { class: 'row small faint', style: { marginTop: '6px' } },
         inst.pack ? sourceBadge(inst.pack.source === 'file' ? 'file' : inst.pack.source, inst.pack.url) : null,
         inst.pack ? h('span', null, `${inst.pack.name} ${inst.pack.versionName || ''}`) : null,
-        h('span', null, `Played ${fmtDuration(inst.playtimeMs)} · last ${ago(inst.lastPlayed)}`))),
-    h('button', { class: 'btn icon', type: 'button', title: 'Open folder', onclick: () => call('inst:openFolder', id) }, icon('folder', 18)),
+        h('span', null, inst.lastPlayed ? `Played ${fmtDuration(inst.playtimeMs)} · last ${ago(inst.lastPlayed)}` : 'Never played'))),
+    h('button', { class: 'btn', type: 'button', title: 'Open folder', onclick: () => call('inst:openFolder', id) }, icon('folder'), 'Folder'),
     h('button', { class: 'btn icon', type: 'button', title: 'More', onclick: (e) => instanceMenu(e.currentTarget, inst) }, icon('more', 18)),
     h('span', { id: 'inst-play' }, playButton(inst, 'lg')));
   const tabBar = h('div', { class: 'tabs' }, tabs.map((t) => h('button', {
-    type: 'button', class: t.id === activeTab ? 'on' : '', onclick: () => go('instance', { id, tab: t.id }),
+    type: 'button', class: t.id === (inContent ? 'content' : activeTab) ? 'on' : '', onclick: () => go('instance', { id, tab: t.id }),
   }, icon(t.icon), t.label)));
   const back = h('button', { class: 'btn ghost sm', type: 'button', onclick: () => go('library'), style: { marginBottom: '12px' } }, icon('arrowLeft'), 'Library');
   const failedSlot = h('div');
@@ -59,7 +62,18 @@ async function renderInstance(params, token) {
   call('content:failed', id).then((list) => {
     if (!stale(token) && list?.length) failedSlot.replaceChildren(failedNotice(inst, list, () => go('instance', state.params)));
   }).catch(() => {});
-  if (['mod', 'resourcepack', 'shader'].includes(activeTab)) await renderContentTab(inst, activeTab, content, token);
+  if (inContent) {
+    const counts = await call('content:counts', id).catch(() => null);
+    if (stale(token)) return;
+    const list = h('div');
+    content.replaceChildren(
+      h('div', { class: 'subtabs' }, kinds.map((k) => h('button', { type: 'button', class: k === activeTab ? 'on' : '', onclick: () => go('instance', { id, tab: k }) },
+        TYPES[k], counts ? h('span', { class: 'count' }, String(counts[k] ?? 0)) : null))),
+      vanilla ? h('div', { class: 'notice info' }, icon('info'), h('div', { class: 'grow' }, 'This is plain Minecraft, so it can\'t run mods. To add mods, pick a mod loader in Settings. Fabric is a good first choice.'),
+        h('button', { class: 'btn sm', type: 'button', onclick: () => go('instance', { id, tab: 'settings' }) }, 'Open settings')) : null,
+      list);
+    await renderContentTab(inst, activeTab, list, token);
+  }
   else if (activeTab === 'worlds') await renderWorldsTab(inst, content, params, token);
   else if (activeTab === 'logs') await renderLogsTab(inst, content);
   else await renderInstSettings(inst, content);
@@ -122,11 +136,11 @@ function instanceContextMenu(e, inst) {
 }
 
 function instanceMenuItems(inst) {
+  // In groups: how it looks, its modpack, its mods and worlds, sharing it, and deleting it last and alone.
   const items = [
+    { label: 'Rename…', icon: 'edit', onClick: () => renameInstanceDialog(inst) },
     { label: 'Change picture…', icon: 'file', onClick: () => changeIcon(inst) },
-    '-',
-    { label: 'Export as Modrinth pack (.mrpack)', icon: 'upload', onClick: () => exportDialog(inst, 'mrpack') },
-    { label: 'Export as CurseForge pack (.zip)', icon: 'upload', onClick: () => exportDialog(inst, 'curseforge') },
+    { label: 'Move to group…', icon: 'grid', onClick: () => moveToGroupDialog(inst) },
   ];
   if (inst.linked) {
     items.push('-', { label: 'Switch modpack version…', icon: 'refresh', onClick: () => switchVersionDialog(inst) },
@@ -134,14 +148,16 @@ function instanceMenuItems(inst) {
       { label: 'Modpack settings', icon: 'sliders', onClick: () => go('instance', { id: inst.id, tab: 'settings' }) });
   }
   items.push('-',
-    { label: 'Copy worlds and settings from…', icon: 'copy', onClick: () => copyWorldsDialog(inst) },
     { label: 'Add mods from a template…', icon: 'plus', onClick: () => addTemplateDialog(inst) },
-    { label: 'Save as template…', icon: 'box', onClick: () => saveTemplateDialog(inst) },
     ...(inst.loader?.type && inst.loader.type !== 'vanilla' ? [{ label: 'Check that the mods fit together…', icon: 'check', onClick: () => modCheckDialog(inst) }] : []),
+    { label: 'Copy worlds and settings from…', icon: 'copy', onClick: () => copyWorldsDialog(inst) },
     { label: 'Open mods folder', icon: 'folder', onClick: () => call('inst:openFolder', inst.id, 'mods') },
-    { label: 'Rename…', icon: 'edit', onClick: () => renameInstanceDialog(inst) },
-    { label: 'Move to group…', icon: 'grid', onClick: () => moveToGroupDialog(inst) },
+    '-',
     { label: 'Duplicate', icon: 'copy', onClick: async () => { const c = await call('inst:duplicate', inst.id); toast(`Created ${c.name}`, 'good'); go('instance', { id: c.id }); } },
+    { label: 'Save as template…', icon: 'box', onClick: () => saveTemplateDialog(inst) },
+    { label: 'Export as Modrinth pack (.mrpack)', icon: 'upload', onClick: () => exportDialog(inst, 'mrpack') },
+    { label: 'Export as CurseForge pack (.zip)', icon: 'upload', onClick: () => exportDialog(inst, 'curseforge') },
+    '-',
     { label: 'Delete instance', icon: 'trash', danger: true, onClick: async () => {
       if (!(await confirmDialog(`Delete ${inst.name}?`, 'This deletes the instance folder including worlds, configs and mods. This cannot be undone.', 'Delete', true))) return;
       try { await call('inst:delete', inst.id); go(state.view === 'instance' ? 'library' : state.view); toast(`Deleted ${inst.name}`); } catch (e) { toast(e.message, 'error'); }
@@ -207,7 +223,7 @@ on('inst:hint', ({ id, name, hint }) => {
 });
 
 // ----- Crash Assistant: after a crash, what caused it in plain words and the fixes that make sense
-const CRASH_SURE = { high: ['Very likely', 'good'], medium: ['Likely', 'warn'], low: ['Not sure', 'bad'] };
+const CRASH_SURE = { high: 'Very likely', medium: 'Likely', low: 'Not sure' };
 const CRASH_FALLBACK_CAUSES = ['suspected-mod', 'stack-trace', 'unknown'];
 
 /** A saved crash from before the verdict line existed still gets one. */
@@ -255,8 +271,8 @@ function crashFixButton(instId, crash, f, { primary = false, again = () => {} } 
       if (!item) throw new Error("That mod isn't in this instance any more.");
       openModPage(inst, item, 'mod');
     }],
-    java: ['sliders', async () => settings(f.version ? `Under Java & memory, clear the Java path to use the automatic Java, or pick Java ${f.version} or newer.` : 'Under Java & memory, clear the Java path to use the automatic Java.')],
-    memory: ['sliders', async () => settings('Under Java & memory, pick Recommended or set a higher Custom amount.')],
+    java: ['sliders', async () => settings(f.version ? `Under Advanced, clear the Java path to use the automatic Java, or pick Java ${f.version} or newer.` : 'Under Advanced, clear the Java path to use the automatic Java.')],
+    memory: ['sliders', async () => settings('Under Memory, pick Recommended or set a higher Custom amount.')],
     settings: ['sliders', async () => settings('Pick a newer loader version under General.')],
     config: ['file', async () => call('crash:openConfig', instId, f.path)],
     driver: ['external', async () => {
@@ -278,7 +294,7 @@ function crashFixButton(instId, crash, f, { primary = false, again = () => {} } 
  * mods as chips, then Copy summary and "What the logs say" (the lines, and the crash report).
  */
 function crashCard(instId, crash, onDismiss, again = () => {}) {
-  const [sure, sureCls] = CRASH_SURE[crash.confidence] || CRASH_SURE.low;
+  const sure = CRASH_SURE[crash.confidence] || CRASH_SURE.low;
   const v = crashVerdict(crash);
   const hasReport = Boolean(crash.files?.crashReport || crash.files?.hsErr);
   const btn = (f, primary) => crashFixButton(instId, crash, f, { primary, again });
@@ -299,7 +315,7 @@ function crashCard(instId, crash, onDismiss, again = () => {}) {
     h('div', { class: 'grow' },
       h('div', { class: 'crash-head' },
         h('span', { class: 'crash-kicker' }, 'Crash Assistant'),
-        h('span', { class: `badge plain ${sureCls}`, title: 'How sure Junction is about the cause' }, sure),
+        h('span', { class: 'badge plain', title: 'How sure Junction is about the cause' }, sure),
         crash.at ? h('span', { class: 'faint small' }, ago(crash.at)) : null,
         h('button', { class: 'btn icon crash-x', type: 'button', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: async () => {
           try { await call('crash:dismiss', instId); } catch { /* already gone */ }
@@ -550,10 +566,15 @@ async function renderInstSettings(inst, root) {
     go('instance', { id: inst.id, tab: 'settings' });
   };
   const lockedField = (label, value) => h('label', { class: 'field', title: `Set by ${inst.pack?.name}. Unlink the modpack to change it.` }, h('span', { class: 'row', style: { gap: '6px' } }, label, icon('lock', 12)), h('input', { type: 'text', value, disabled: true }));
+  const windowSection = h('div', { class: 'section' }, h('h3', null, 'Game window & server'),
+    h('div', { class: 'form-grid' },
+      h('label', { class: 'field' }, 'Window width', f.width),
+      h('label', { class: 'field' }, 'Window height', f.height),
+      h('label', { class: 'field' }, 'Join server on launch', f.server)));
   root.replaceChildren(
     locked ? packSettingsSection(inst) : null,
     h('div', { class: 'section' }, h('h3', null, 'General'),
-      locked ? h('p', null, `${inst.pack.name} sets the Minecraft version and the loader. Unlink the modpack below to change them.`) : null,
+      locked ? h('p', null, `${inst.pack.name} sets the Minecraft version and the loader. Unlink the modpack above to change them.`) : null,
       h('div', { class: 'form-grid' },
         h('label', { class: 'field' }, 'Name', f.name),
         h('div', { class: 'field' }, 'Picture', h('div', { class: 'row', style: { gap: '10px' } }, avatar(inst, 'sm'),
@@ -561,13 +582,15 @@ async function renderInstSettings(inst, root) {
         locked ? lockedField('Minecraft version', inst.mcVersion) : h('label', { class: 'field' }, 'Minecraft version', select(versions.map((v) => ({ value: v.id, label: v.type === 'release' ? v.id : `${v.id} (${v.type})` })), mc, (v) => { mc = v; loadLv(); })),
         locked ? lockedField('Loader', LOADER[inst.loader?.type] || inst.loader?.type || 'Vanilla') : h('label', { class: 'field' }, 'Loader', select(Object.entries(LOADER).map(([k, l]) => ({ value: k, label: l })), loader, (v) => { loader = v; loadLv(); })),
         locked ? lockedField('Loader version', inst.loader?.version || '—') : h('label', { class: 'field' }, 'Loader version', lvWrap))),
-    h('div', { class: 'section' }, h('h3', null, 'Java & memory'),
-      h('h4', { class: 'sub' }, 'Maximum memory'),
-      h('p', null, 'Pick Recommended to let Junction choose, use the global default from Settings, or set your own amount. Java is downloaded automatically in the version Minecraft needs.'),
+    h('div', { class: 'section' }, h('h3', null, 'Memory'),
+      h('p', null, 'How much of your PC\'s memory the game may use. Recommended lets Junction choose.'),
       memModeBox,
-      memCtl,
-      h('div', { class: 'form-grid', style: { marginTop: '18px' } },
-        h('label', { class: 'field' }, 'Minimum memory (MB), advanced', f.memMin),
+      memCtl),
+    windowSection,
+    h('details', { class: 'section fold', open: Boolean(inst.javaPath || inst.jvmArgs || inst.memoryMin) }, h('summary', null, 'Advanced'),
+      h('p', null, 'Most people never need this. Java is downloaded automatically in the version Minecraft needs.'),
+      h('div', { class: 'form-grid' },
+        h('label', { class: 'field' }, 'Minimum memory (MB)', f.memMin),
         h('label', { class: 'field' }, 'Java executable', h('div', { class: 'row' }, f.java, h('button', { class: 'btn', type: 'button', onclick: async () => { const p = await call('dialog:pickJava'); if (p) f.java.value = p; } }, 'Browse')))),
       h('label', { class: 'field', style: { marginTop: '14px' } }, 'JVM arguments', f.jvm),
       h('div', { class: 'row wrap', style: { marginTop: '8px' } }, h('span', { class: 'hint' }, 'Presets:'),
@@ -578,12 +601,7 @@ async function renderInstSettings(inst, root) {
         h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { f.jvm.value = ''; } }, 'Clear')),
       javaInfo.presets.filter((p) => !p.ok).map((p) => h('div', { class: 'hint' }, `${p.label}: ${p.reason}`)),
       h('div', { class: 'hint', style: { marginTop: '8px' } }, 'Leave this empty unless a pack asks for something. Copied flag lists are often outdated and can make things worse.')),
-    h('div', { class: 'section' }, h('h3', null, 'Game window & server'),
-      h('div', { class: 'form-grid' },
-        h('label', { class: 'field' }, 'Window width', f.width),
-        h('label', { class: 'field' }, 'Window height', f.height),
-        h('label', { class: 'field' }, 'Join server on launch', f.server))),
-    h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: () => save().catch((e) => toast(e.message, 'error')) }, icon('check'), 'Save changes')),
+    h('div', { class: 'inst-save' }, h('button', { class: 'btn primary', type: 'button', onclick: () => save().catch((e) => toast(e.message, 'error')) }, icon('check'), 'Save changes')),
   );
 }
 

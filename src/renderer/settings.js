@@ -1,15 +1,15 @@
 'use strict';
-// The Settings page: a tab list on the left (General, Appearance, Memory, Java, Downloads & storage, About).
+// The Settings page: a tab list on the left (Junction: General, Appearance, Downloads & storage; The game: Memory, Java; Help & about).
 // Every setting is saved on its own a moment after it changes, with a small "Saved" note; there is no Save button.
 // Plain script: shares one global scope with the other src/renderer files (load order is in index.html).
 
 const SETTINGS_TABS = [
-  { id: 'general', label: 'General' },
-  { id: 'appearance', label: 'Appearance' },
-  { id: 'memory', label: 'Memory' },
-  { id: 'java', label: 'Java' },
-  { id: 'storage', label: 'Downloads & storage' },
-  { id: 'about', label: 'About' },
+  { id: 'general', label: 'General', group: 'Junction' },
+  { id: 'appearance', label: 'Appearance', group: 'Junction' },
+  { id: 'storage', label: 'Downloads & storage', group: 'Junction' },
+  { id: 'memory', label: 'Memory', group: 'The game' },
+  { id: 'java', label: 'Java', group: 'The game' },
+  { id: 'about', label: 'Help & about', group: '' },
 ];
 const REPO_URL = 'https://github.com/danielalex011/Junction-Launcher';
 const settingsUi = { auto: null, note: () => {} };
@@ -64,10 +64,10 @@ async function renderSettings(p, token) {
   settingsUi.auto = auto;
 
   const builders = { general: settingsGeneral, appearance: settingsAppearance, memory: settingsMemory, java: settingsJava, storage: settingsStorage, about: settingsAbout };
-  const nav = h('div', { class: 'set-tabs', role: 'tablist', 'aria-orientation': 'vertical' }, SETTINGS_TABS.map((t) => h('button', {
+  const nav = h('div', { class: 'set-tabs', role: 'tablist', 'aria-orientation': 'vertical' }, SETTINGS_TABS.flatMap((t, i) => [t.group !== SETTINGS_TABS[i - 1]?.group ? h('div', { class: `set-group${t.group ? '' : ' gap'}`, role: 'presentation' }, t.group) : null, h('button', {
     class: `set-tab ${t.id === tab ? 'on' : ''}`, type: 'button', role: 'tab', 'aria-selected': String(t.id === tab), id: `set-tab-${t.id}`,
     onclick: () => { if (t.id !== tab) go('settings', { tab: t.id }); },
-  }, t.label)));
+  }, t.label)]));
   view().replaceChildren(h('div', { class: 'page set-page' },
     h('div', { class: 'page-head' }, h('h1', null, 'Settings'), saved),
     h('div', { class: 'set-layout' }, nav, h('div', { class: 'set-body', role: 'tabpanel', 'aria-labelledby': `set-tab-${tab}` }, builders[tab](s, info, auto)))));
@@ -122,14 +122,17 @@ function settingsGeneral(s, info, auto) {
       h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
         setCheckbox(auto, 'showSnapshots', Boolean(s.showSnapshots), 'Show snapshots when creating instances'),
         setCheckbox(auto, 'showNews', s.showNews !== false, 'Show Minecraft news on the Home page'),
-        setCheckbox(auto, 'includeOptionalPackFiles', Boolean(s.includeOptionalPackFiles), 'Include optional files when installing Modrinth packs'))),
-    templatesSection(),
+        setCheckbox(auto, 'includeOptionalPackFiles', Boolean(s.includeOptionalPackFiles), 'Include optional files when installing Modrinth packs')),
+      h('label', { class: 'field', style: { maxWidth: '320px', marginTop: '16px' } }, 'Offer these mod and modpack updates',
+        select(CHANNELS, s.updateChannel || 'alpha', (v) => auto.queue({ updateChannel: v })),
+        h('span', { class: 'hint' }, 'Beta and alpha versions are newer but may have more bugs.'))),
     h('div', { class: 'section' }, h('h3', null, 'Sources'),
       h('div', { class: 'row wrap', style: { gap: '22px' } },
         h('label', { class: 'check' }, srcMr, 'Search Modrinth'),
         h('label', { class: 'check' }, srcCf, 'Search CurseForge'),
         h('label', { class: 'field', style: { minWidth: '220px' } }, 'When a project is on both sites, install from',
           select([{ value: 'ask', label: 'Ask me each time' }, { value: 'modrinth', label: 'Modrinth' }, { value: 'curseforge', label: 'CurseForge' }], s.preferredSource || 'ask', (v) => auto.queue({ preferredSource: v }))))),
+    templatesSection(),
     h('div', { class: 'section' }, h('h3', null, 'Microsoft sign-in'),
       s.builtin_msClientId
         ? h('p', null, 'Sign-in works out of the box: you sign in on Microsoft\'s own page, so your password never touches Junction.')
@@ -185,7 +188,7 @@ function settingsMemory(s, info, auto) {
     const own = insts.filter((i) => infos[i.id]?.mode === 'custom' || i.memoryMin);
     const hints = insts.map((i) => ({ i, text: M.bigPackHint({ name: i.name, mods: counts[i.id], memoryMB: Number(i.memoryMax) || dflt }) })).filter((x) => x.text);
     lists.replaceChildren(
-      insts.length ? h('div', { class: 'section' }, h('h3', null, 'Recommended memory per instance'),
+      insts.length ? h('details', { class: 'section fold' }, h('summary', null, 'Recommended memory per instance'),
         h('p', null, 'What Junction suggests for each instance, and where the number comes from. Change an instance’s mode on its Settings tab.'),
         h('div', { class: 'list' }, h('div', { class: 'item mem-rec-row mem-rec-head' }, h('span', null, 'Instance'), h('span', null, 'Mode'), h('span', null, 'Uses'), h('span', null, 'Recommended')),
           insts.map((i) => { const inf = infos[i.id]; return h('div', { class: 'item mem-rec-row' },
@@ -326,23 +329,24 @@ function settingsJava(s, info, auto) {
   drawPer();
 
   return [
-    h('div', { class: 'notice info', style: { marginBottom: '16px' } }, icon('info'), 'Java is installed automatically in the version each Minecraft release needs.'),
+    h('div', { class: 'notice info', style: { marginBottom: '16px' } }, icon('info'), 'You don\'t need to do anything here. Minecraft runs on Java, and Junction installs the right version by itself.'),
     h('div', { class: 'section' }, h('h3', null, 'Junction\'s Java'),
       h('p', null, 'The runtimes Junction downloaded from Mojang. They are the ones games normally start with.'),
       runtimesBox),
-    h('div', { class: 'section' }, h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Other Java on this PC'),
+    h('details', { class: 'section fold', open: Boolean(s.jvmArgs || s.javaPath || Object.keys(by).length) }, h('summary', null, 'Advanced'),
+    h('div', { class: 'sub-section' }, h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Other Java on this PC'),
       h('button', { class: 'btn sm ghost', type: 'button', onclick: () => loadFound() }, icon('refresh', 13), 'Look again')),
       h('p', null, 'Found in PATH, JAVA_HOME, Program Files and your user folders (.jdks, .jabba, Java). Junction only starts one when you press Test, and then only with “java -version”.'),
       foundBox),
-    h('div', { class: 'section' }, h('h3', null, 'Which Java to use'),
+    h('div', { class: 'sub-section' }, h('h3', null, 'Which Java to use'),
       h('p', null, 'For each Java version, let Junction pick (recommended) or choose one of the installs above. An instance can still have its own Java in its settings.'),
       perBox,
       s.javaPath ? h('div', { class: 'notice warn', style: { marginTop: '14px' } }, icon('alert'),
         h('div', { class: 'grow' }, 'An older single Java setting is still on: ', h('code', null, s.javaPath), '. It is used for every Java version that is set to Automatic.'),
         h('button', { class: 'btn sm', type: 'button', onclick: async () => { await call('settings:set', { javaPath: '' }); go('settings', { tab: 'java' }); } }, 'Remove it')) : null),
-    h('div', { class: 'section' }, h('h3', null, 'Global JVM arguments'),
+    h('div', { class: 'sub-section' }, h('h3', null, 'Start options for every instance (JVM arguments)'),
       h('label', { class: 'field' }, 'Added to every instance', jvm),
-      h('div', { class: 'hint', style: { marginTop: '8px' } }, 'Leave this empty unless a pack asks for something. Copied flag lists are often outdated and can make things worse.')),
+      h('div', { class: 'hint', style: { marginTop: '8px' } }, 'Leave this empty unless a pack asks for something. Copied flag lists are often outdated and can make things worse.'))),
   ];
 }
 
@@ -408,19 +412,16 @@ function settingsAbout(s, info, auto) {
   }).catch((e) => { if (setHere(licenses)) licenses.replaceChildren(h('div', { class: 'hint' }, e.message)); });
 
   return [
+    h('div', { class: 'section' }, h('h3', null, 'Tour'),
+      h('p', null, 'A short walk through the sidebar: what each part does.'),
+      h('button', { class: 'btn', type: 'button', onclick: () => startTour() }, icon('compass', 14), 'Take the tour')),
     h('div', { class: 'section' }, h('h3', null, `${info.appName || 'Junction'} ${info.displayVersion || info.version}`),
       h('p', null, 'A Minecraft launcher for Modrinth and CurseForge. No ads, no telemetry.'),
-      h('label', { class: 'field', style: { maxWidth: '320px' } }, 'Update channel',
-        select(CHANNELS, s.updateChannel || 'alpha', (v) => auto.queue({ updateChannel: v })),
-        h('span', { class: 'hint' }, 'Which versions of your mods and modpacks count as updates. (Updates to Junction itself are under Updates below.)')),
-      h('div', { class: 'row wrap', style: { marginTop: '14px' } },
+      h('div', { class: 'row wrap' },
         h('button', { class: 'btn', type: 'button', onclick: () => call('shell:open', REPO_URL) }, icon('external', 14), 'GitHub repository'),
         h('button', { class: 'btn', type: 'button', onclick: () => call('shell:open', `${REPO_URL}/releases`) }, icon('external', 14), 'Releases'),
         h('button', { class: 'btn', type: 'button', onclick: () => call('shell:open', `${REPO_URL}/issues`) }, icon('external', 14), 'Report a problem'))),
     selfUpdateSection(s, info, auto),
-    h('div', { class: 'section' }, h('h3', null, 'Tour'),
-      h('p', null, 'A short walk through the sidebar: what each part does.'),
-      h('button', { class: 'btn', type: 'button', onclick: () => startTour() }, icon('compass', 14), 'Take the tour')),
     h('div', { class: 'section' }, h('h3', null, 'Debug info'),
       h('p', null, 'Copies the Junction version, your Windows version and the Java installs Junction found, to paste into a bug report. It never includes accounts, tokens or keys.'),
       h('button', { class: 'btn', type: 'button', onclick: async () => { try { await call('app:copyDebugInfo'); toast('Debug info copied', 'good'); } catch (e) { toast(e.message, 'error'); } } }, icon('copy', 14), 'Copy debug info')),

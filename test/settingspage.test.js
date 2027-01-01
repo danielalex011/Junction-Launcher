@@ -407,7 +407,7 @@ const read = (f) => fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer'
 test('every settings tab is in the quick search, and the page has no Save button', () => {
   const settings = read('settings.js');
   const ids = [...settings.match(/const SETTINGS_TABS = \[([\s\S]*?)\];/)[1].matchAll(/id: '([a-z]+)'/g)].map((m) => m[1]);
-  assert.deepEqual(ids, ['general', 'appearance', 'memory', 'java', 'storage', 'about']);
+  assert.deepEqual(ids, ['general', 'appearance', 'storage', 'memory', 'java', 'about']);
   const qs = read('quicksearch.js');
   for (const id of ids) assert.ok(qs.includes(`go('settings', { tab: '${id}' })`), `quick search has no entry for the ${id} tab`);
   assert.ok(!/'Save'\)/.test(settings), 'no Save button on the Settings page');

@@ -38,9 +38,14 @@ function finish(code) {
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) process.on(sig, () => { console.error(`\nStopped (${sig}).`); finish(130); });
 const startedAt = Date.now();
 const port = 9300 + Math.floor(Math.random() * 500);
+/** What is copied: not what Junction can download again, and no worlds, backups or real screenshots (made-up ones are added below). */
+function wanted(file) {
+  const p = file.replace(/\\/g, '/'); // Windows paths use \, so match on / only
+  return !/\/(runtimes|cache|libraries|assets|versions)$/.test(p) && !/\/instances\/[^/]+\/(backups|minecraft\/(saves|screenshots))$/.test(p);
+}
 function start() {
   if (arg === '--demo') execFileSync(process.execPath, [path.join(__dirname, 'seed-demo.js'), data], { stdio: 'ignore' });
-  else fs.cpSync(arg, data, { recursive: true, filter: (s) => !/[\/](runtimes|cache|libraries|assets|versions)$/.test(s) && !/[\/]instances[\/][^\/]+[\/](saves|.minecraft)$/.test(s) && !/[\\/]minecraft[\\/]screenshots$/.test(s) }); // no real screenshots: made-up ones below
+  else fs.cpSync(arg, data, { recursive: true, filter: wanted });
   addShots(data, 30);
   const electron = require('electron');
   child = spawn(electron, [root, `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(tmp, 'ud')}`], {

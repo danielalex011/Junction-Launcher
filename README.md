@@ -36,7 +36,7 @@ New to Minecraft launchers? Four steps:
 
 Press **Ctrl+K** any time to search your instances, mods and settings.
 
-Junction also has a one-minute guided tour built in: **Settings → About → Take the tour**, or press Ctrl+K and type *tour*.
+Junction also has a one-minute guided tour built in: **Settings → Help & about → Take the tour**, or press Ctrl+K and type *tour*.
 
 Want a tour of every page? Read the [guide](docs/GUIDE.md).
 
@@ -122,7 +122,7 @@ Memory and Java per instance (with Generational ZGC and tuned G1 presets). The R
 
 ## Privacy and security
 
-- No ads and no analytics. Junction only talks to Mojang (game files and Java), Microsoft/Xbox (sign-in), Modrinth, CurseForge, the mod loader sites and GitHub. The GitHub request is the update check (the public release list of this repository); it carries no account, name or other identifier, and you can switch it off in *Settings → About → Updates*.
+- No ads and no analytics. Junction only talks to Mojang (game files and Java), Microsoft/Xbox (sign-in), Modrinth, CurseForge, the mod loader sites and GitHub. The GitHub request is the update check (the public release list of this repository); it carries no account, name or other identifier, and you can switch it off in *Settings → Help & about → Updates*.
 - Sign-in tokens and API keys are encrypted with your operating system's keychain.
 - Every download is checked against its SHA-1/SHA-512 hash before it's used.
 - Modpacks can't write files outside their instance folder, and mod descriptions are shown in a sandbox with scripts disabled.

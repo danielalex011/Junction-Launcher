@@ -30,6 +30,7 @@ async function renderLibrary(_p, token) {
     list.length > 1 ? h('button', { class: 'btn', type: 'button', title: 'Sort your instances into groups', onclick: () => groupDialog() }, icon('grid'), 'New group') : null,
     h('button', { class: 'btn', type: 'button', onclick: (e) => importMenu(e.currentTarget) }, icon('login'), 'Import'),
     h('button', { class: 'btn primary', type: 'button', onclick: () => newInstanceDialog() }, icon('plus'), 'New instance'));
+  const intro = list.length && list.length <= 3 ? h('p', { class: 'page-intro' }, 'Each instance is its own copy of Minecraft, with its own mods, worlds and settings. Changing one never touches the others.') : null;
   let body;
   let toolbar = null;
   if (!list.length) {
@@ -44,19 +45,18 @@ async function renderLibrary(_p, token) {
     const sortBy = () => (LIBRARY_SORTS[state.settings?.librarySort] ? state.settings.librarySort : 'played');
     const groups = libraryGroups(list, (inst) => {
       const chips = [updateBadge(inst.id, badges[inst.id]), inst.pack ? sourceBadge(inst.pack.source === 'file' ? 'file' : inst.pack.source) : null, addedBadge(inst, added[inst.id])].filter(Boolean);
-      const played = !inst.lastPlayed ? 'Never played' : sortBy() === 'playtime' ? `${fmtDuration(inst.playtimeMs)} played` : agoShort(inst.lastPlayed);
+      const played = !inst.lastPlayed ? 'Never played' : sortBy() === 'playtime' ? `${fmtDuration(inst.playtimeMs)} played` : `Played ${agoShort(inst.lastPlayed)}`;
       const playedTip = inst.lastPlayed ? `Last played ${ago(inst.lastPlayed)}` : '';
-      const crowded = chips.length >= 2; // with several chips the played text moves up under the name, so nothing in the footer is cut off
-      const sub = crowded ? `${instSubtitle(inst)} · ${played}` : instSubtitle(inst);
+      const sub = instSubtitle(inst);
       return h('div', { class: `card${isCombined(inst) ? ' combined' : ''}`, onclick: () => go('instance', { id: inst.id }), oncontextmenu: (e) => instanceContextMenu(e, inst) },
         h('div', { class: 'c-top' }, instAvatar(inst),
           h('div', { class: 'grow' },
             h('div', { class: 'c-name', title: inst.name }, inst.name),
-            h('div', { class: 'c-sub', title: playedTip && crowded ? `${sub} (${playedTip})` : sub }, sub))),
+            h('div', { class: 'c-sub ellipsis', title: sub }, sub),
+            h('div', { class: 'c-played', title: playedTip }, played))),
         h('div', { class: 'c-foot' },
           h('span', { class: 'row chips' }, state.running.get(inst.id) === 'running' ? h('span', { class: 'state-dot' }) : null,
-            ...chips,
-            crowded ? null : h('span', { class: 'ellipsis', title: playedTip }, played)),
+            ...chips),
           playButton(inst, 'sm')));
     }, () => {
       const found = searchLibrary(list, libraryQuery);
@@ -84,7 +84,7 @@ async function renderLibrary(_p, token) {
     } else if (libraryQuery) { libraryQuery = ''; groups.draw(); } // no search box to clear it with
   }
   const typing = document.activeElement?.id === 'lib-search' ? document.activeElement.selectionStart : null; // the page also redraws by itself, e.g. when a game stops
-  view().replaceChildren(h('div', { class: 'page page-full' }, head, toolbar, body));
+  view().replaceChildren(h('div', { class: 'page page-full' }, head, intro, toolbar, body));
   if (typing !== null && toolbar) { const box = $('#lib-search'); box.focus(); box.setSelectionRange(typing, typing); }
 }
 
